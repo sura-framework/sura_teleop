@@ -918,6 +918,13 @@ private:
 
   void requestDepthHoldToggle()
   {
+    if (is_usv_) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "Ignoring depth_hold toggle because robot_type is usv.");
+      return;
+    }
+
     requestControllerStates(
       [this](const ControllerStateMap & controller_states)
       {
@@ -947,7 +954,7 @@ private:
       if (isControllerActive(controller_states, stabilize_controller_name_)) {
         deactivate_controllers.push_back(stabilize_controller_name_);
       }
-      if (!isControllerActive(controller_states, depth_hold_controller_name_)) {
+      if (!is_usv_ && !isControllerActive(controller_states, depth_hold_controller_name_)) {
         activate_controllers.push_back(depth_hold_controller_name_);
       }
     } else {
@@ -1130,7 +1137,7 @@ private:
       if (isControllerActive(controller_states, stabilize_controller_name_)) {
         deactivate_controllers.push_back(stabilize_controller_name_);
       }
-      if (!isControllerActive(controller_states, depth_hold_controller_name_)) {
+      if (!is_usv_ && !isControllerActive(controller_states, depth_hold_controller_name_)) {
         activate_controllers.push_back(depth_hold_controller_name_);
       }
       if (!isControllerActive(controller_states, body_velocity_controller_name_)) {
@@ -1179,15 +1186,20 @@ private:
           body_force_enabled_ = true;
           body_velocity_enabled_ = false;
           stabilize_enabled_ = false;
-          depth_hold_enabled_ = true;
+          depth_hold_enabled_ = !is_usv_;
           position_hold_enabled_ = true;
           updateTwistPublisher(position_hold_controller_name_);
         } else {
           position_hold_enabled_ = false;
           publishZeroFeedforward();
           clearControllerIntents(position_hold_controller_name_);
-          depth_hold_enabled_ = true;
-          updateWrenchPublisher(depth_hold_controller_name_);
+          depth_hold_enabled_ = false;
+          if (is_usv_) {
+            updateWrenchPublisher(body_force_controller_name_);
+          } else {
+            depth_hold_enabled_ = true;
+            updateWrenchPublisher(depth_hold_controller_name_);
+          }
         }
 
         RCLCPP_INFO(

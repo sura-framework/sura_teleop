@@ -20,8 +20,9 @@ sura_teleop:
       setpoint_topic: /blueboat/controller/arbitrator/velocity
 
     position_hold_controller:
-      name: blueboat_unused_position_hold_controller
-      feedforward_topic: /cmd_vel
+      name: position_hold
+      feedforward_topic: /blueboat/controller/position_hold/feedforward
+      reposition_feedforward_topic: /blueboat/controller/position_hold/reposition_feedforward
 
     buttons:
       a: 0
@@ -49,7 +50,7 @@ sura_teleop:
       surge: 0.35
       sway: 0.0
       heave: 0.0
-      yaw: 0.3
+      yaw: -0.3
       roll: 0.0
       pitch: 0.0
 

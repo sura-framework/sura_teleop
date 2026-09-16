@@ -20,8 +20,9 @@ sura_teleop:
       setpoint_topic: /cmd_vel
 
     position_hold_controller:
-      name: blueboat_unused_position_hold_controller
-      feedforward_topic: /cmd_vel
+      name: position_hold
+      feedforward_topic: /blueboat/controller/position_hold/feedforward
+      reposition_feedforward_topic: /blueboat/controller/position_hold/reposition_feedforward
 
     stabilize_controller:
       name: blueboat_unused_stabilize_controller

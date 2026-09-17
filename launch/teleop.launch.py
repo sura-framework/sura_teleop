@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import subprocess
+import xml.etree.ElementTree as ET
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -9,7 +11,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def environment_for_robot(robot_namespace):
+def robot_profile_for_namespace(robot_namespace):
     description_package = f"{robot_namespace}_description"
     config_path = os.path.join(
         get_package_share_directory(description_package),
@@ -35,7 +37,61 @@ def environment_for_robot(robot_namespace):
             f"got '{environment}'."
         )
 
-    return environment
+    description_data = bringup_description.get("description", {})
+    description_package = str(description_data.get("package", description_package)).strip()
+    if not description_package:
+        raise RuntimeError(
+            f"description.package in '{config_path}' cannot be empty."
+        )
+
+    xacro_file = str(description_data.get("xacro", "")).strip()
+    if not xacro_file:
+        raise RuntimeError(f"description.xacro must be defined in '{config_path}'.")
+
+    return environment, description_package, xacro_file
+
+
+def robot_family_for_namespace(robot_namespace, environment, description_package, xacro_file):
+    xacro_path = os.path.join(get_package_share_directory(description_package), xacro_file)
+    if not os.path.isfile(xacro_path):
+        raise RuntimeError(
+            f"Robot xacro file not found: '{xacro_path}' for "
+            f"robot_namespace='{robot_namespace}'."
+        )
+
+    try:
+        robot_description_xml = subprocess.check_output(
+            [
+                "xacro",
+                xacro_path,
+                f"robot_name:={robot_namespace}",
+                f"environment:={environment}",
+            ],
+            text=True,
+        )
+    except FileNotFoundError as error:
+        raise RuntimeError(
+            "Unable to render the robot xacro because the 'xacro' executable was not found."
+        ) from error
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(
+            f"Unable to render robot xacro '{xacro_path}' for "
+            f"robot_namespace='{robot_namespace}'."
+        ) from error
+
+    try:
+        robot_description_root = ET.fromstring(robot_description_xml)
+    except ET.ParseError as error:
+        raise RuntimeError(f"Rendered robot xacro '{xacro_path}' is not valid XML.") from error
+
+    robot_family = robot_description_root.attrib.get("family", "").strip().lower()
+    if robot_family not in ("surface", "underwater"):
+        raise RuntimeError(
+            f"Rendered robot xacro '{xacro_path}' must define family 'surface' or "
+            f"'underwater', got '{robot_family}'."
+        )
+
+    return robot_family
 
 
 def config_for_robot(package_share, robot_namespace, environment):
@@ -89,15 +145,19 @@ def launch_setup(context, *args, **kwargs):
     if not robot_namespace:
         raise RuntimeError("Launch argument 'robot_namespace' cannot be empty.")
 
-    robot_type = LaunchConfiguration("robot_type").perform(context).strip().lower()
-    if robot_type not in ("auv", "usv"):
-        raise RuntimeError(
-            f"Launch argument 'robot_type' must be 'auv' or 'usv', got '{robot_type}'."
-        )
+    profile_environment, description_package, xacro_file = robot_profile_for_namespace(
+        robot_namespace
+    )
+    robot_family = robot_family_for_namespace(
+        robot_namespace,
+        profile_environment,
+        description_package,
+        xacro_file,
+    )
 
     environment = LaunchConfiguration("environment").perform(context).strip()
     if not environment:
-        environment = environment_for_robot(robot_namespace)
+        environment = profile_environment
     if environment not in ("sim", "real"):
         raise RuntimeError(
             f"Launch argument 'environment' must be 'sim' or 'real', got '{environment}'."
@@ -127,7 +187,7 @@ def launch_setup(context, *args, **kwargs):
         name="sura_teleop",
         namespace=robot_namespace,
         output="screen",
-        parameters=[params_file, {"robot_type": robot_type}],
+        parameters=[params_file, {"robot_family": robot_family}],
     )
 
     return [
@@ -140,6 +200,5 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("robot_namespace", default_value=""),
         DeclareLaunchArgument("environment", default_value=""),
-        DeclareLaunchArgument("robot_type", default_value="auv"),
         OpaqueFunction(function=launch_setup),
     ])

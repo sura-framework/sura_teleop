@@ -32,7 +32,7 @@ public:
   {
     declare_parameter<double>("rate", 20.0);
     declare_parameter<std::string>("joy_topic", "/joy");
-    declare_parameter<std::string>("robot_type", "auv");
+    declare_parameter<std::string>("robot_family", "");
     declare_parameter<std::string>("requester", "teleop");
     declare_parameter<int>("priority", 80);
     declare_parameter<int>("idle_priority", 50);
@@ -159,14 +159,15 @@ public:
 
     rate_ = get_parameter("rate").as_double();
     joy_topic_ = get_parameter("joy_topic").as_string();
-    robot_type_ = get_parameter("robot_type").as_string();
+    robot_family_ = get_parameter("robot_family").as_string();
     std::transform(
-      robot_type_.begin(), robot_type_.end(), robot_type_.begin(),
+      robot_family_.begin(), robot_family_.end(), robot_family_.begin(),
       [](unsigned char character) {return static_cast<char>(std::tolower(character));});
-    if (robot_type_ != "auv" && robot_type_ != "usv") {
-      throw std::invalid_argument("Parameter 'robot_type' must be 'auv' or 'usv'.");
+    if (robot_family_ != "surface" && robot_family_ != "underwater") {
+      throw std::invalid_argument(
+        "Parameter 'robot_family' must be 'surface' or 'underwater'.");
     }
-    is_usv_ = robot_type_ == "usv";
+    is_usv_ = robot_family_ == "surface";
     requester_ = get_parameter("requester").as_string();
     priority_ = static_cast<int>(std::clamp<int64_t>(get_parameter("priority").as_int(), 1, 100));
     idle_priority_ = static_cast<int>(
@@ -921,7 +922,7 @@ private:
     if (is_usv_) {
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 2000,
-        "Ignoring depth_hold toggle because robot_type is usv.");
+        "Ignoring depth_hold toggle because robot_family is surface.");
       return;
     }
 
@@ -1827,7 +1828,7 @@ private:
   std::string position_hold_reposition_controller_name_;
   std::string stabilize_controller_name_;
   std::string depth_hold_controller_name_;
-  std::string robot_type_{"auv"};
+  std::string robot_family_;
   std::string alpha_left_forward_velocity_controller_name_;
   std::string alpha_right_forward_velocity_controller_name_;
   std::string alpha_left_joint_trajectory_controller_name_;

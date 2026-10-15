@@ -4,6 +4,23 @@ sura_teleop:
     joy_topic: /joy
     controller_switch_service: /sura/controller/controller_manager/switch_controller
     controller_list_service: /sura/controller/controller_manager/list_controllers
+    alpha_controller_switch_service: /sura/alpha/controller/controller_manager/switch_controller
+    alpha_controller_list_service: /sura/alpha/controller/controller_manager/list_controllers
+
+    task_priority_controller:
+      name: task_priority_controller
+      task_topic_prefix: /sura/controller/task_priority/tasks
+      set_task_enabled_service: /set_task_enabled
+      world_frame: world_ned
+      command_frame: cirtesub/base_link
+      task_ids: [left_pose, right_pose, base_pose]
+      stabilize_task_id: stabilize
+      nominal_task_ids: [left_arm_nominal, right_arm_nominal]
+      joint_states_topic: /sura/joint_states
+      frame_ids: [cirtesub/alpha_left/ee_base_link, cirtesub/alpha_right/ee_base_link, cirtesub/base_link]
+      joy_timeout: 0.5
+      feedforward_linear_gain: 0.2
+      feedforward_angular_gain: 0.2
 
     body_force_controller:
       name: body_force
@@ -75,19 +92,19 @@ sura_teleop:
 
     alpha_left_forward_velocity_controller:
       name: alpha_left_forward_velocity_controller
-      command_topic: /sura/controller/alpha_left_forward_velocity_controller/commands
+      command_topic: /sura/alpha/controller/alpha_left_forward_velocity_controller/commands
 
     alpha_right_forward_velocity_controller:
       name: alpha_right_forward_velocity_controller
-      command_topic: /sura/controller/alpha_right_forward_velocity_controller/commands
+      command_topic: /sura/alpha/controller/alpha_right_forward_velocity_controller/commands
 
     alpha_left_gripper_velocity_controller:
       name: alpha_left_gripper_velocity_controller
-      command_topic: /sura/controller/alpha_left_gripper_velocity_controller/commands
+      command_topic: /sura/alpha/controller/alpha_left_gripper_velocity_controller/commands
 
     alpha_right_gripper_velocity_controller:
       name: alpha_right_gripper_velocity_controller
-      command_topic: /sura/controller/alpha_right_gripper_velocity_controller/commands
+      command_topic: /sura/alpha/controller/alpha_right_gripper_velocity_controller/commands
 
     alpha_left_forward_position_controller:
       name: alpha_left_forward_position_controller
@@ -109,12 +126,12 @@ sura_teleop:
 
     alpha_left_cartesian_velocity_controller:
       name: alpha_left_cartesian_velocity_controller
-      command_topic: /sura/controller/alpha_left_cartesian_velocity_controller/twist
+      command_topic: /sura/alpha/controller/alpha_left_cartesian_velocity_controller/twist
       frame_id: cirtesub/alpha_left/base_link
 
     alpha_right_cartesian_velocity_controller:
       name: alpha_right_cartesian_velocity_controller
-      command_topic: /sura/controller/alpha_right_cartesian_velocity_controller/twist
+      command_topic: /sura/alpha/controller/alpha_right_cartesian_velocity_controller/twist
       frame_id: cirtesub/alpha_right/base_link
 
     alpha_forward_command_rate: 10.0

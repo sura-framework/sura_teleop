@@ -1,4 +1,13 @@
 #include <algorithm>
+#include <stdexcept>
+#include "controller_manager_msgs/srv/configure_controller.hpp"
+#include "task_priority_kinematic_control/srv/set_task_enabled.hpp"
+#include "task_priority_kinematic_control/msg/task_state.hpp"
+#include "rcl_interfaces/srv/get_parameters.hpp"
+#include "rcl_interfaces/msg/parameter_type.hpp"
+#include "sensor_msgs/msg/joint_state.hpp"
+#include "tf2_ros/buffer.h"
+#include "tf2_ros/transform_listener.h"
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -15,13 +24,14 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/joy.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
 class CirtesubTeleop : public rclcpp::Node
 {
 public:
-  CirtesubTeleop()
-  : Node("cirtesub_teleop")
+  explicit CirtesubTeleop(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("cirtesub_teleop", options)
   {
     declare_parameter<double>("rate", 20.0);
     declare_parameter<std::string>("joy_topic", "/joy");
@@ -29,6 +39,27 @@ public:
       "controller_switch_service", "/cirtesub/controller/controller_manager/switch_controller");
     declare_parameter<std::string>(
       "controller_list_service", "/cirtesub/controller/controller_manager/list_controllers");
+    declare_parameter<std::string>(
+      "alpha_controller_switch_service",
+      "/cirtesub/alpha/controller/controller_manager/switch_controller");
+    declare_parameter<std::string>(
+      "alpha_controller_list_service",
+      "/cirtesub/alpha/controller/controller_manager/list_controllers");
+    declare_parameter<std::string>("task_priority_controller.name", "task_priority_controller");
+    declare_parameter<std::string>("task_priority_controller.task_topic_prefix", "/cirtesub/controller/task_priority/tasks");
+    declare_parameter<std::string>("task_priority_controller.set_task_enabled_service", "/set_task_enabled");
+    declare_parameter<std::string>("task_priority_controller.world_frame", "world_ned");
+    declare_parameter<std::string>("task_priority_controller.command_frame", "cirtesub/base_link");
+    declare_parameter<std::vector<std::string>>("task_priority_controller.task_ids", {"left_pose", "right_pose", "base_pose"});
+    declare_parameter<std::string>("task_priority_controller.stabilize_task_id", "stabilize");
+    declare_parameter<std::vector<std::string>>("task_priority_controller.nominal_task_ids", {"left_arm_nominal", "right_arm_nominal"});
+    declare_parameter<std::string>("task_priority_controller.joint_states_topic", "/cirtesub/joint_states");
+    declare_parameter<std::string>("task_priority_controller.parameters_service", "");
+    declare_parameter<std::vector<std::string>>("task_priority_controller.frame_ids", {
+      "cirtesub/alpha_left/ee_base_link", "cirtesub/alpha_right/ee_base_link", "cirtesub/base_link"});
+    declare_parameter<double>("task_priority_controller.joy_timeout", 0.5);
+    declare_parameter<double>("task_priority_controller.feedforward_linear_gain", 0.2);
+    declare_parameter<double>("task_priority_controller.feedforward_angular_gain", 0.2);
     declare_parameter<std::string>("body_force_controller.name", "body_force");
     declare_parameter<std::string>(
       "body_force_controller.command_topic",
@@ -139,22 +170,22 @@ public:
       "alpha_right_cartesian_velocity_controller");
     declare_parameter<std::string>(
       "alpha_left_forward_velocity_controller.command_topic",
-      "/cirtesub/controller/alpha_left_forward_velocity_controller/commands");
+      "/cirtesub/alpha/controller/alpha_left_forward_velocity_controller/commands");
     declare_parameter<std::string>(
       "alpha_right_forward_velocity_controller.command_topic",
-      "/cirtesub/controller/alpha_right_forward_velocity_controller/commands");
+      "/cirtesub/alpha/controller/alpha_right_forward_velocity_controller/commands");
     declare_parameter<std::string>(
       "alpha_left_gripper_velocity_controller.command_topic",
-      "/cirtesub/controller/alpha_left_gripper_velocity_controller/commands");
+      "/cirtesub/alpha/controller/alpha_left_gripper_velocity_controller/commands");
     declare_parameter<std::string>(
       "alpha_right_gripper_velocity_controller.command_topic",
-      "/cirtesub/controller/alpha_right_gripper_velocity_controller/commands");
+      "/cirtesub/alpha/controller/alpha_right_gripper_velocity_controller/commands");
     declare_parameter<std::string>(
       "alpha_left_cartesian_velocity_controller.command_topic",
-      "/cirtesub/controller/alpha_left_cartesian_velocity_controller/twist");
+      "/cirtesub/alpha/controller/alpha_left_cartesian_velocity_controller/twist");
     declare_parameter<std::string>(
       "alpha_right_cartesian_velocity_controller.command_topic",
-      "/cirtesub/controller/alpha_right_cartesian_velocity_controller/twist");
+      "/cirtesub/alpha/controller/alpha_right_cartesian_velocity_controller/twist");
     declare_parameter<std::string>(
       "alpha_left_cartesian_velocity_controller.frame_id",
       "cirtesub/alpha_left/base_link");
@@ -195,6 +226,10 @@ public:
     joy_topic_ = get_parameter("joy_topic").as_string();
     controller_switch_service_ = get_parameter("controller_switch_service").as_string();
     controller_list_service_ = get_parameter("controller_list_service").as_string();
+    alpha_controller_switch_service_ =
+      get_parameter("alpha_controller_switch_service").as_string();
+    alpha_controller_list_service_ =
+      get_parameter("alpha_controller_list_service").as_string();
     body_force_controller_name_ = get_parameter("body_force_controller.name").as_string();
     body_force_command_topic_ = get_parameter("body_force_controller.command_topic").as_string();
     body_force_feedforward_gain_x_ =
@@ -381,6 +416,106 @@ public:
       create_client<controller_manager_msgs::srv::SwitchController>(controller_switch_service_);
     list_controllers_client_ =
       create_client<controller_manager_msgs::srv::ListControllers>(controller_list_service_);
+    alpha_switch_controller_client_ =
+      create_client<controller_manager_msgs::srv::SwitchController>(
+        alpha_controller_switch_service_);
+    alpha_list_controllers_client_ =
+      create_client<controller_manager_msgs::srv::ListControllers>(alpha_controller_list_service_);
+    task_priority_controller_name_ = get_parameter("task_priority_controller.name").as_string();
+    const auto manager_prefix = alpha_controller_switch_service_.substr(
+      0, alpha_controller_switch_service_.rfind("/controller_manager/"));
+    task_active_sub_ = create_subscription<std_msgs::msg::Bool>(
+      manager_prefix + "/" + task_priority_controller_name_ + "/active",
+      rclcpp::QoS(1).transient_local(),
+      [this](const std_msgs::msg::Bool::SharedPtr msg) {
+        task_owns_vehicle_ = msg->data;
+        if (!msg->data && task_session_active_ && !task_transition_in_progress_) {
+          requestTaskPriorityExit();
+        }
+      });
+    task_command_frame_ = get_parameter("task_priority_controller.command_frame").as_string();
+    task_world_frame_ = get_parameter("task_priority_controller.world_frame").as_string();
+    task_joy_timeout_ = get_parameter("task_priority_controller.joy_timeout").as_double();
+    task_feedforward_linear_gain_ = get_parameter("task_priority_controller.feedforward_linear_gain").as_double();
+    task_feedforward_angular_gain_ = get_parameter("task_priority_controller.feedforward_angular_gain").as_double();
+    if (!std::isfinite(task_feedforward_linear_gain_) || task_feedforward_linear_gain_ < 0.0 ||
+      !std::isfinite(task_feedforward_angular_gain_) || task_feedforward_angular_gain_ < 0.0) {
+      throw std::invalid_argument("Task priority feedforward gains must be finite and non-negative");
+    }
+    const auto task_ids = get_parameter("task_priority_controller.task_ids").as_string_array();
+    const auto frame_ids = get_parameter("task_priority_controller.frame_ids").as_string_array();
+    if (task_ids.size() != 3 || frame_ids.size() != 3 ||
+      !std::isfinite(task_joy_timeout_) || task_joy_timeout_ <= 0.0) {
+      throw std::invalid_argument("Task priority teleop needs three tasks/frames and a positive joy_timeout");
+    }
+    const auto task_prefix = get_parameter("task_priority_controller.task_topic_prefix").as_string();
+    for (size_t i = 0; i < task_ids.size(); ++i) {
+      TaskPoseControl task;
+      task.id = task_ids[i];
+      task.frame = frame_ids[i];
+      task.publisher = create_publisher<TwistStampedMsg>(task_prefix + "/" + task.id + "/feedforward", rclcpp::QoS(1));
+      task_pose_controls_.push_back(std::move(task));
+    }
+    task_stabilize_control_.id = get_parameter("task_priority_controller.stabilize_task_id").as_string();
+    if (task_stabilize_control_.id.empty() ||
+      std::find(task_ids.begin(), task_ids.end(), task_stabilize_control_.id) != task_ids.end()) {
+      throw std::invalid_argument("Stabilize task must have a distinct non-empty task ID");
+    }
+    task_stabilize_control_.frame = frame_ids.at(2);
+    task_stabilize_control_.publisher = create_publisher<TwistStampedMsg>(
+      task_prefix + "/" + task_stabilize_control_.id + "/feedforward", rclcpp::QoS(1));
+    task_stabilize_enable_client_ = create_client<std_srvs::srv::Trigger>(
+      task_prefix + "/" + task_stabilize_control_.id + "/enable_roll_pitch");
+    task_stabilize_disable_client_ = create_client<std_srvs::srv::Trigger>(
+      task_prefix + "/" + task_stabilize_control_.id + "/disable_roll_pitch");
+    const auto nominal_ids = get_parameter("task_priority_controller.nominal_task_ids").as_string_array();
+    if (nominal_ids.size() != 2 || nominal_ids[0].empty() || nominal_ids[1].empty() ||
+      nominal_ids[0] == nominal_ids[1]) {
+      throw std::invalid_argument("Teleop requires distinct left and right nominal task IDs");
+    }
+    for (size_t i = 0; i < nominal_ids.size(); ++i) {
+      if (nominal_ids[i] == task_stabilize_control_.id ||
+        std::find(task_ids.begin(), task_ids.end(), nominal_ids[i]) != task_ids.end()) {
+        throw std::invalid_argument("Nominal tasks must be distinct from pose and stabilize tasks");
+      }
+      TaskNominalControl nominal;
+      nominal.id = nominal_ids[i];
+      nominal.publisher = create_publisher<sensor_msgs::msg::JointState>(
+        task_prefix + "/" + nominal.id + "/joint_command", rclcpp::QoS(1));
+      nominal.state_sub = create_subscription<task_priority_kinematic_control::msg::TaskState>(
+        task_prefix + "/" + nominal.id + "/state", rclcpp::QoS(10),
+        [this, i](task_priority_kinematic_control::msg::TaskState::SharedPtr msg) {
+          if (task_nominal_restore_done_ && task_nominal_restore_index_ == static_cast<int>(i) &&
+            msg->target == task_nominal_controls_[i].target) {
+            auto done = std::move(task_nominal_restore_done_);
+            task_nominal_restore_done_ = {};
+            done(true);
+          }
+        });
+      task_nominal_controls_.push_back(std::move(nominal));
+    }
+    task_joint_state_sub_ = create_subscription<sensor_msgs::msg::JointState>(
+      get_parameter("task_priority_controller.joint_states_topic").as_string(), rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::JointState::SharedPtr msg) {
+        task_joint_state_ = msg;
+        task_joint_state_time_ = std::chrono::steady_clock::now();
+      });
+    auto parameters_service = get_parameter("task_priority_controller.parameters_service").as_string();
+    if (parameters_service.empty()) {
+      const auto manager = alpha_controller_switch_service_.substr(0, alpha_controller_switch_service_.rfind('/'));
+      parameters_service = manager.substr(0, manager.rfind('/')) +
+        "/" + task_priority_controller_name_ + "/get_parameters";
+    }
+    task_parameters_client_ = create_client<rcl_interfaces::srv::GetParameters>(parameters_service);
+    task_enabled_client_ = create_client<TaskEnabledSrv>(
+      get_parameter("task_priority_controller.set_task_enabled_service").as_string());
+    task_configure_client_ = create_client<ConfigureControllerSrv>(
+      alpha_controller_switch_service_.substr(0, alpha_controller_switch_service_.rfind('/')) + "/configure_controller");
+    task_tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
+    task_tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*task_tf_buffer_);
+    task_base_zero_pub_ = create_publisher<TwistMsg>(body_velocity_setpoint_topic_, rclcpp::QoS(1));
+    task_timer_ = create_wall_timer(std::chrono::duration<double>(1.0 / rate_),
+      std::bind(&CirtesubTeleop::taskPriorityTimerCallback, this));
     stabilize_enable_roll_pitch_client_ =
       create_client<std_srvs::srv::Trigger>(stabilize_enable_roll_pitch_service_name_);
     stabilize_disable_roll_pitch_client_ =
@@ -438,7 +573,7 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "Teleop ready. R3 selects AUV mode, L3 selects arm mode, AUV RB+X toggles '%s', AUV RB+B toggles '%s', AUV RB+Y toggles '%s', AUV RB+A toggles '%s', AUV RB+LB toggles '%s'. In arm mode RB+X selects cartesian, RB+A selects trajectory, RB+B selects joint, RB+hat left/right activates the selected mode for left/right Alpha. Active command topic='%s'.",
+      "Teleop ready. R3 selects AUV mode, L3 selects arm mode, AUV RB+X toggles '%s', AUV RB+B toggles '%s', AUV RB+Y toggles '%s', AUV RB+A toggles '%s', AUV RB+LB toggles '%s'. In arm mode RB+Y toggles task priority (RB+hat left/right/down enables/selects left/right/base pose, LB+hat disables the corresponding task, LT/RT drives the selected arm gripper); RB+X selects cartesian, RB+A selects trajectory, RB+B selects joint, RB+hat left/right activates the selected mode for left/right Alpha. Active command topic='%s'.",
       body_velocity_controller_name_.c_str(),
       position_hold_controller_name_.c_str(),
       stabilize_controller_name_.c_str(),
@@ -448,6 +583,8 @@ public:
   }
 
 private:
+  friend class TaskPriorityTeleopTest;
+
   using JoyMsg = sensor_msgs::msg::Joy;
   using TwistMsg = geometry_msgs::msg::Twist;
   using TwistStampedMsg = geometry_msgs::msg::TwistStamped;
@@ -515,8 +652,6 @@ private:
 
   void joyCallback(const JoyMsg::SharedPtr msg)
   {
-    last_joy_msg_ = msg;
-
     if (
       !isValidButtonIndex(msg->buttons, a_button_) ||
       !isValidButtonIndex(msg->buttons, b_button_) ||
@@ -532,8 +667,13 @@ private:
         *get_clock(),
         2000,
         "Configured button indices are out of range for the current joystick message.");
+      if (task_session_active_) {zeroAllTaskCommands();}
+      last_joy_msg_.reset();
       return;
     }
+
+    last_joy_msg_ = msg;
+    task_last_joy_time_ = std::chrono::steady_clock::now();
 
     const bool a_pressed = msg->buttons[static_cast<size_t>(a_button_)] != 0;
     const bool b_pressed = msg->buttons[static_cast<size_t>(b_button_)] != 0;
@@ -591,6 +731,9 @@ private:
     }
 
     if (teleop_mode_ == TeleopMode::Arm) {
+      if (stabilize_combo_pressed && !last_stabilize_combo_state_) {
+        requestTaskPriorityToggle();
+      }
       if (body_velocity_combo_pressed && !last_body_velocity_combo_state_) {
         setAlphaControllerMode(AlphaControllerMode::Cartesian);
       }
@@ -600,14 +743,19 @@ private:
       if (position_hold_combo_pressed && !last_position_hold_combo_state_) {
         setAlphaControllerMode(AlphaControllerMode::Joint);
       }
-      processAlphaControllerSelection(*msg, rb_pressed);
+      if (task_session_active_ || task_transition_in_progress_) {
+        processTaskPoseSelection(*msg, rb_pressed, lb_pressed);
+        processTaskManualButtons(*msg, rb_pressed, lb_pressed, x_pressed, b_pressed);
+      } else {
+        processAlphaControllerSelection(*msg, rb_pressed);
+      }
     } else {
       last_hat_horizontal_state_ = 0;
     }
 
-    if (teleop_mode_ == TeleopMode::Auv) {
+    if (teleop_mode_ == TeleopMode::Auv && !task_transition_in_progress_ && !task_owns_vehicle_) {
       processHatCommands(*msg);
-    } else {
+    } else if (!task_session_active_ && !task_transition_in_progress_) {
       last_hat_vertical_state_ = 0;
     }
 
@@ -622,7 +770,7 @@ private:
 
   void timerCallback()
   {
-    if (teleop_mode_ != TeleopMode::Auv) {
+    if (teleop_mode_ != TeleopMode::Auv || task_owns_vehicle_ || task_transition_in_progress_ || switch_in_progress_) {
       return;
     }
 
@@ -704,7 +852,7 @@ private:
 
   void alphaForwardTimerCallback()
   {
-    if (teleop_mode_ != TeleopMode::Arm) {
+    if (teleop_mode_ != TeleopMode::Arm || task_owns_vehicle_ || task_transition_in_progress_) {
       return;
     }
 
@@ -756,7 +904,7 @@ private:
 
   void alphaCartesianTimerCallback()
   {
-    if (teleop_mode_ != TeleopMode::Arm ||
+    if (teleop_mode_ != TeleopMode::Arm || task_owns_vehicle_ || task_transition_in_progress_ ||
       alpha_controller_mode_ != AlphaControllerMode::Cartesian ||
       alpha_arm_selection_ == AlphaArmSelection::None || last_joy_msg_ == nullptr)
     {
@@ -795,6 +943,861 @@ private:
 
   using ControllerStateMap = std::unordered_map<std::string, std::string>;
 
+  using TaskEnabledSrv = task_priority_kinematic_control::srv::SetTaskEnabled;
+  using ConfigureControllerSrv = controller_manager_msgs::srv::ConfigureController;
+
+  struct TaskPoseControl
+  {
+    std::string id;
+    std::string frame;
+    bool enabled{false};
+    rclcpp::Publisher<TwistStampedMsg>::SharedPtr publisher;
+  };
+
+  struct TaskNominalControl
+  {
+    std::string id;
+    bool enabled{false};
+    bool moving{false};
+    std::vector<std::string> joints;
+    std::vector<double> initial_target;
+    std::vector<double> target;
+    rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr publisher;
+    rclcpp::Subscription<task_priority_kinematic_control::msg::TaskState>::SharedPtr state_sub;
+  };
+
+  // All service steps use the node's mutually exclusive callback group. A
+  // deadline invalidates late replies, so they cannot finish an obsolete switch.
+  template<typename ServiceT, typename Callback>
+  void taskCall(const std::shared_ptr<rclcpp::Client<ServiceT>> & client,
+    const std::shared_ptr<typename ServiceT::Request> & request, Callback done)
+  {
+    if (!client->service_is_ready() && !client->wait_for_service(std::chrono::milliseconds(200))) {
+      RCLCPP_ERROR(get_logger(), "Task priority service '%s' is unavailable", client->get_service_name());
+      done(nullptr);
+      return;
+    }
+    const auto operation = ++task_operation_;
+    switch_in_progress_ = true;
+    task_operation_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    try {
+      const auto pending = client->async_send_request(request,
+        [this, operation, done](typename rclcpp::Client<ServiceT>::SharedFuture future) {
+          if (operation != task_operation_) {return;}
+          ++task_operation_;
+          switch_in_progress_ = false;
+          task_operation_failure_ = {};
+          typename ServiceT::Response::SharedPtr response;
+          try {response = future.get();}
+          catch (const std::exception & error) {
+            RCLCPP_ERROR(get_logger(), "Task priority service failed: %s", error.what());
+          }
+          done(response);
+        });
+      task_operation_failure_ = [client, request_id = pending.request_id, done]() {
+        client->remove_pending_request(request_id);
+        done(nullptr);
+      };
+    } catch (const std::exception & error) {
+      switch_in_progress_ = false;
+      RCLCPP_ERROR(get_logger(), "Task priority request failed: %s", error.what());
+      done(nullptr);
+    }
+  }
+
+  void queryTaskControllers(bool alpha, std::function<void(bool, ControllerStateMap)> done)
+  {
+    taskCall(alpha ? alpha_list_controllers_client_ : list_controllers_client_,
+      std::make_shared<ListControllersSrv::Request>(),
+      [done](ListControllersSrv::Response::SharedPtr response) {
+        ControllerStateMap states;
+        if (response) {
+          for (const auto & controller : response->controller) {states[controller.name] = controller.state;}
+        }
+        done(response != nullptr, std::move(states));
+      });
+  }
+
+  ControllerStateMap taskVehicleSnapshot(const ControllerStateMap & states) const
+  {
+    ControllerStateMap snapshot;
+    for (const auto & name : {body_force_controller_name_, depth_hold_controller_name_,
+      body_velocity_controller_name_, stabilize_controller_name_, position_hold_controller_name_})
+    {
+      snapshot[name] = isControllerActive(states, name) ? "active" : "inactive";
+    }
+    return snapshot;
+  }
+
+  void applyTaskControllerStates(bool alpha, const ControllerStateMap & desired,
+    std::function<void(bool)> done)
+  {
+    if (desired.empty()) {done(true); return;}
+    queryTaskControllers(alpha, [this, alpha, desired, done](bool ok, ControllerStateMap states) {
+      if (!ok) {done(false); return;}
+      auto request = std::make_shared<SwitchControllerSrv::Request>();
+      request->strictness = SwitchControllerSrv::Request::STRICT;
+      request->activate_asap = true;
+      request->timeout.sec = 2;
+      for (const auto & entry : desired) {
+        const bool want_active = entry.second == "active";
+        const bool active = isControllerActive(states, entry.first);
+        if (want_active && !active) {request->activate_controllers.push_back(entry.first);}
+        if (!want_active && active) {request->deactivate_controllers.push_back(entry.first);}
+      }
+      auto verify = [this, alpha, desired, done]() {
+        queryTaskControllers(alpha, [this, desired, done](bool ok, ControllerStateMap actual) {
+          for (const auto & entry : desired) {
+            ok = ok && (isControllerActive(actual, entry.first) == (entry.second == "active"));
+          }
+          done(ok);
+        });
+      };
+      if (request->activate_controllers.empty() && request->deactivate_controllers.empty()) {
+        verify(); return;
+      }
+      taskCall(alpha ? alpha_switch_controller_client_ : switch_controller_client_, request,
+        [verify, done](SwitchControllerSrv::Response::SharedPtr response) {
+          if (!response || !response->ok) {done(false); return;}
+          verify();
+        });
+    });
+  }
+
+  void publishTaskZero(TaskPoseControl & task)
+  {
+    TwistStampedMsg message;
+    message.header.frame_id = task_command_frame_;
+    task.publisher->publish(message);
+  }
+
+  void zeroAllTaskCommands()
+  {
+    publishTaskGripperCommands(0.0);
+    for (auto & task : task_pose_controls_) {publishTaskZero(task);}
+    publishTaskZero(task_stabilize_control_);
+    stopTaskNominals();
+    task_base_zero_pub_->publish(TwistMsg{});
+  }
+
+  void finishTaskTransition()
+  {
+    task_transition_in_progress_ = false;
+    if (task_exit_requested_) {
+      task_exit_requested_ = false;
+      requestTaskPriorityExit();
+    }
+  }
+
+  void disableInitialPoseTasks(size_t index, std::function<void(bool)> done)
+  {
+    if (index == task_pose_controls_.size()) {
+      // Stabilization stays enabled independently of the selectable base task.
+      publishTaskZero(task_stabilize_control_);
+      auto request = std::make_shared<TaskEnabledSrv::Request>();
+      request->task_id = task_stabilize_control_.id;
+      request->enabled = true;
+      taskCall(task_enabled_client_, request,
+        [done](TaskEnabledSrv::Response::SharedPtr response) {
+          done(response && response->success);
+        });
+      return;
+    }
+    auto request = std::make_shared<TaskEnabledSrv::Request>();
+    request->task_id = task_pose_controls_[index].id;
+    request->enabled = false;
+    taskCall(task_enabled_client_, request,
+      [this, index, done](TaskEnabledSrv::Response::SharedPtr response) {
+        if (!response || !response->success) {done(false); return;}
+        task_pose_controls_[index].enabled = false;
+        disableInitialPoseTasks(index + 1, done);
+      });
+  }
+
+  void loadTaskNominalParameters(std::function<void(bool)> done)
+  {
+    auto request = std::make_shared<rcl_interfaces::srv::GetParameters::Request>();
+    for (const auto & task : task_nominal_controls_) {
+      request->names.push_back("tasks." + task.id + ".joint_names");
+      request->names.push_back("tasks." + task.id + ".target");
+    }
+    taskCall(task_parameters_client_, request,
+      [this, done](rcl_interfaces::srv::GetParameters::Response::SharedPtr response) {
+        if (!response || response->values.size() != 4) {done(false); return;}
+        for (size_t i = 0; i < 2; ++i) {
+          const auto & joints = response->values[2*i];
+          const auto & target = response->values[2*i+1];
+          if (joints.type != rcl_interfaces::msg::ParameterType::PARAMETER_STRING_ARRAY ||
+            target.type != rcl_interfaces::msg::ParameterType::PARAMETER_DOUBLE_ARRAY ||
+            joints.string_array_value.size() != 4 || target.double_array_value.size() != 4 ||
+            !std::all_of(target.double_array_value.begin(), target.double_array_value.end(),
+              [](double value) {return std::isfinite(value);})) {
+            RCLCPP_ERROR(get_logger(), "Nominal task parameters require four finite targets and joint names");
+            done(false); return;
+          }
+          auto & nominal = task_nominal_controls_[i];
+          nominal.joints = joints.string_array_value;
+          for (const auto & joint : nominal.joints) {
+            if (joint.empty() || std::count(nominal.joints.begin(), nominal.joints.end(), joint) != 1) {
+              RCLCPP_ERROR(get_logger(), "Nominal joint names must be distinct and non-empty");
+              done(false); return;
+            }
+          }
+          nominal.initial_target = target.double_array_value;
+          nominal.target = nominal.initial_target;
+          nominal.moving = false;
+        }
+        done(true);
+      });
+  }
+
+  void disableInitialNominalTasks(size_t index, std::function<void(bool)> done)
+  {
+    if (index == task_nominal_controls_.size()) {done(true); return;}
+    auto request = std::make_shared<TaskEnabledSrv::Request>();
+    request->task_id = task_nominal_controls_[index].id;
+    request->enabled = false;
+    taskCall(task_enabled_client_, request,
+      [this, index, done](TaskEnabledSrv::Response::SharedPtr response) {
+        if (!response || !response->success) {done(false); return;}
+        task_nominal_controls_[index].enabled = false;
+        disableInitialNominalTasks(index + 1, done);
+      });
+  }
+
+  void startTaskPriorityControllers()
+  {
+    loadTaskNominalParameters([this](bool ok) {
+      if (!ok) {rollbackTaskPriorityEntry(); return;}
+      startTaskPriorityControllersWithParameters();
+    });
+  }
+
+  void startTaskPriorityControllersWithParameters()
+  {
+    disableInitialPoseTasks(0, [this](bool ok) {
+      if (!ok) {rollbackTaskPriorityEntry(); return;}
+      publishZeroFeedforward();
+      zeroAllTaskCommands();
+      ControllerStateMap vehicle = {
+        {body_force_controller_name_, "active"}, {depth_hold_controller_name_, "active"},
+        {body_velocity_controller_name_, "active"}, {stabilize_controller_name_, "inactive"},
+        {position_hold_controller_name_, "inactive"}};
+      applyTaskControllerStates(false, vehicle, [this](bool ok) {
+        if (!ok) {rollbackTaskPriorityEntry(); return;}
+        taskCall(depth_hold_enable_roll_pitch_client_, std::make_shared<std_srvs::srv::Trigger::Request>(),
+          [this](std_srvs::srv::Trigger::Response::SharedPtr response) {
+            if (!response || !response->success) {rollbackTaskPriorityEntry(); return;}
+            initializeTaskManualControls();
+          });
+      });
+    });
+  }
+
+  void initializeTaskManualControls()
+  {
+    disableInitialNominalTasks(0, [this](bool ok) {
+      if (!ok) {rollbackTaskPriorityEntry(); return;}
+      taskCall(task_stabilize_disable_client_, std::make_shared<std_srvs::srv::Trigger::Request>(),
+        [this](std_srvs::srv::Trigger::Response::SharedPtr response) {
+          if (!response || !response->success) {rollbackTaskPriorityEntry(); return;}
+          task_allow_roll_pitch_ = false;
+          ControllerStateMap arms;
+          for (const auto & name : getAllAlphaControllerNames()) {
+            if (!name.empty()) {arms[name] = "inactive";}
+          }
+          arms[task_priority_controller_name_] = "active";
+          task_activation_attempted_ = true;
+          applyTaskControllerStates(true, arms, [this](bool ok) {
+            if (!ok) {rollbackTaskPriorityEntry(); return;}
+            task_session_active_ = true;
+            task_owns_vehicle_ = true;
+            alpha_arm_selection_ = AlphaArmSelection::None;
+            task_selected_pose_.clear();
+            task_selected_nominal_ = -1;
+            task_gripper_selection_ = AlphaArmSelection::None;
+            resetTaskPoseSelectionEdges();
+            RCLCPP_INFO(get_logger(), "Task priority enabled; selectable pose tasks disabled, stabilization enabled");
+            finishTaskTransition();
+          });
+        });
+    });
+  }
+
+  void requestTaskPriorityToggle()
+  {
+    if (task_session_active_ || task_owns_vehicle_ || task_transition_in_progress_) {
+      requestTaskPriorityExit(); return;
+    }
+    if (switch_in_progress_) {return;}
+    task_transition_in_progress_ = true;
+    task_vehicle_snapshot_.clear();
+    task_arm_snapshot_.clear();
+    task_activation_attempted_ = false;
+    queryTaskControllers(false, [this](bool ok, ControllerStateMap vehicle) {
+      if (!ok) {rollbackTaskPriorityEntry(); return;}
+      task_vehicle_snapshot_ = taskVehicleSnapshot(vehicle);
+      queryTaskControllers(true, [this](bool ok, ControllerStateMap arms) {
+        if (!ok || !arms.count(task_priority_controller_name_)) {rollbackTaskPriorityEntry(); return;}
+        for (const auto & name : getAllAlphaControllerNames()) {
+          if (!name.empty() && arms.count(name)) {
+            task_arm_snapshot_[name] = isControllerActive(arms, name) ? "active" : "inactive";
+          }
+        }
+        if (arms.at(task_priority_controller_name_) == "unconfigured") {
+          auto request = std::make_shared<ConfigureControllerSrv::Request>();
+          request->name = task_priority_controller_name_;
+          taskCall(task_configure_client_, request,
+            [this](ConfigureControllerSrv::Response::SharedPtr response) {
+              if (!response || !response->ok) {rollbackTaskPriorityEntry(); return;}
+              startTaskPriorityControllers();
+            });
+        } else if (arms.at(task_priority_controller_name_) == "inactive") {
+          startTaskPriorityControllers();
+        } else {
+          RCLCPP_ERROR(get_logger(), "Unexpected task priority controller state");
+          rollbackTaskPriorityEntry();
+        }
+      });
+    });
+  }
+
+  void syncTaskVehicleOutput(const ControllerStateMap & states)
+  {
+    syncAuvControllerStates(states);
+    if (position_hold_enabled_) {updateTwistPublisher(position_hold_feedforward_topic_);}
+    else if (body_velocity_enabled_) {updateTwistPublisher(body_velocity_setpoint_topic_);}
+    else if (depth_hold_enabled_) {updateWrenchPublisher(depth_hold_feedforward_topic_);}
+    else if (stabilize_enabled_) {updateWrenchPublisher(stabilize_feedforward_topic_);}
+    else if (body_force_enabled_) {updateWrenchPublisher(body_force_command_topic_);}
+    else {
+      command_output_mode_ = CommandOutputMode::None;
+      twist_command_pub_.reset();
+      wrench_command_pub_.reset();
+    }
+  }
+
+  void finishTaskPriorityExit(bool restored)
+  {
+    queryTaskControllers(false, [this, restored](bool ok, ControllerStateMap states) {
+      if (ok) {syncTaskVehicleOutput(states);}
+      else {command_output_mode_ = CommandOutputMode::None;}
+      queryTaskControllers(true, [this, restored, ok](bool alpha_ok, ControllerStateMap arms) {
+        if (alpha_ok) {
+          task_owns_vehicle_ = isControllerActive(arms, task_priority_controller_name_);
+        } else {
+          // Ownership is unknown: suppress manual commands until a later exit
+          // request can confirm that task priority has stopped.
+          task_owns_vehicle_ = task_owns_vehicle_ || task_activation_attempted_;
+        }
+        task_session_active_ = task_owns_vehicle_;
+        if (!task_owns_vehicle_) {task_gripper_selection_ = AlphaArmSelection::None;}
+        task_transition_in_progress_ = false;
+        task_exit_requested_ = false;
+        task_exiting_ = false;
+        if (!restored || !ok || !alpha_ok || task_owns_vehicle_) {
+          RCLCPP_ERROR(get_logger(), "Task priority exit/rollback incomplete; controller state must be checked");
+        } else {
+          task_vehicle_snapshot_.clear();
+          task_arm_snapshot_.clear();
+          RCLCPP_INFO(get_logger(), "Task priority stopped; previous vehicle controllers restored");
+        }
+        if (pending_alpha_selection_ != AlphaArmSelection::None && !task_owns_vehicle_) {
+          const auto selection = pending_alpha_selection_;
+          pending_alpha_selection_ = AlphaArmSelection::None;
+          requestAlphaControllerSelection(selection);
+        }
+      });
+    });
+  }
+
+  void rollbackTaskPriorityEntry()
+  {
+    RCLCPP_ERROR(get_logger(), "Task priority activation failed; restoring controller states");
+    zeroAllTaskCommands();
+    task_exiting_ = true;
+    applyTaskControllerStates(true, task_arm_snapshot_, [this](bool arms_ok) {
+      if (arms_ok) {task_activation_attempted_ = false;}
+      applyTaskControllerStates(false, task_vehicle_snapshot_, [this, arms_ok](bool vehicle_ok) {
+        finishTaskPriorityExit(arms_ok && vehicle_ok);
+      });
+    });
+  }
+
+  void requestTaskPriorityExit()
+  {
+    if (task_exiting_) {return;}
+    if (task_transition_in_progress_ || switch_in_progress_) {
+      task_exit_requested_ = true;
+      zeroAllTaskCommands();
+      return;
+    }
+    if (!task_session_active_ && !task_owns_vehicle_) {return;}
+    task_transition_in_progress_ = true;
+    task_exiting_ = true;
+    zeroAllTaskCommands();
+    task_selected_pose_.clear();
+    task_selected_nominal_ = -1;
+    resetTaskPoseSelectionEdges();
+    for (auto & task : task_pose_controls_) {task.enabled = false;}
+    for (auto & task : task_nominal_controls_) {task.enabled = false;}
+    alpha_arm_selection_ = AlphaArmSelection::None;
+    auto arms = taskGripperControllerStates(AlphaArmSelection::None);
+    arms[task_priority_controller_name_] = "inactive";
+    applyTaskControllerStates(true, arms, [this](bool ok) {
+      if (!ok) {finishTaskPriorityExit(false); return;}
+      task_owns_vehicle_ = false;
+      task_session_active_ = false;
+      task_activation_attempted_ = false;
+      task_gripper_selection_ = AlphaArmSelection::None;
+      applyTaskControllerStates(false, task_vehicle_snapshot_, [this](bool ok) {
+        finishTaskPriorityExit(ok);
+      });
+    });
+  }
+
+  bool taskPoseAvailable(const TaskPoseControl & task)
+  {
+    try {
+      const auto pose = task_tf_buffer_->lookupTransform(task_world_frame_, task.frame, tf2::TimePointZero);
+      const auto & p = pose.transform.translation;
+      const auto & q = pose.transform.rotation;
+      const bool finite = std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
+        std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
+      const double age = (now() - rclcpp::Time(pose.header.stamp)).seconds();
+      const bool timeless = pose.header.stamp.sec == 0 && pose.header.stamp.nanosec == 0;
+      return finite && (q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w > 1e-12) && (timeless || (age >= -0.05 && age <= task_joy_timeout_));
+    } catch (const std::exception &) {return false;}
+  }
+
+  AlphaArmSelection taskPoseArm(size_t index) const
+  {
+    return index == 0 ? AlphaArmSelection::Left :
+      (index == 1 ? AlphaArmSelection::Right : AlphaArmSelection::None);
+  }
+
+  ControllerStateMap taskGripperControllerStates(AlphaArmSelection selection) const
+  {
+    return {
+      {alpha_left_gripper_velocity_controller_name_, selection == AlphaArmSelection::Left ? "active" : "inactive"},
+      {alpha_right_gripper_velocity_controller_name_, selection == AlphaArmSelection::Right ? "active" : "inactive"},
+      {alpha_left_gripper_position_controller_name_, "inactive"},
+      {alpha_right_gripper_position_controller_name_, "inactive"}};
+  }
+
+  void publishTaskGripperCommands(double speed)
+  {
+    Float64MultiArrayMsg left;
+    Float64MultiArrayMsg right;
+    left.data = {0.0};
+    right.data = {0.0};
+    if (std::isfinite(speed)) {
+      if (task_gripper_selection_ == AlphaArmSelection::Left &&
+        (task_selected_pose_ == task_pose_controls_.at(0).id || task_selected_nominal_ == 0)) {left.data[0] = speed;}
+      if (task_gripper_selection_ == AlphaArmSelection::Right &&
+        (task_selected_pose_ == task_pose_controls_.at(1).id || task_selected_nominal_ == 1)) {right.data[0] = speed;}
+    }
+    if (alpha_left_gripper_velocity_command_pub_) {alpha_left_gripper_velocity_command_pub_->publish(left);}
+    if (alpha_right_gripper_velocity_command_pub_) {alpha_right_gripper_velocity_command_pub_->publish(right);}
+  }
+
+  double taskGripperVelocity() const
+  {
+    if (!last_joy_msg_ || !isValidAxisIndex(last_joy_msg_->axes, lt_axis_) ||
+      !isValidAxisIndex(last_joy_msg_->axes, rt_axis_)) {return 0.0;}
+    if (!std::isfinite(last_joy_msg_->axes[static_cast<size_t>(lt_axis_)]) ||
+      !std::isfinite(last_joy_msg_->axes[static_cast<size_t>(rt_axis_)])) {return 0.0;}
+    const double lt = readTriggerAxis(last_joy_msg_->axes, lt_axis_);
+    const double rt = readTriggerAxis(last_joy_msg_->axes, rt_axis_);
+    if (!std::isfinite(lt) || !std::isfinite(rt)) {return 0.0;}
+    const double command = rt - lt;
+    if (std::fabs(command) < deadzone_) {return 0.0;}
+    if (task_gripper_selection_ == AlphaArmSelection::Left) {
+      return command * alpha_left_axis_a_velocity_scale_;
+    }
+    if (task_gripper_selection_ == AlphaArmSelection::Right) {
+      return command * alpha_right_axis_a_velocity_scale_;
+    }
+    return 0.0;
+  }
+
+  bool taskJointPositions(const TaskNominalControl & task, std::vector<double> & positions) const
+  {
+    if (!task_joint_state_ || std::chrono::duration<double>(std::chrono::steady_clock::now() -
+      task_joint_state_time_).count() > task_joy_timeout_) {return false;}
+    const auto & state = *task_joint_state_;
+    if (state.header.stamp.sec != 0 || state.header.stamp.nanosec != 0) {
+      const double age = (now() - rclcpp::Time(state.header.stamp)).seconds();
+      if (age < -0.05 || age > task_joy_timeout_) {return false;}
+    }
+    positions.clear();
+    for (const auto & name : task.joints) {
+      const auto found = std::find(state.name.begin(), state.name.end(), name);
+      if (found == state.name.end() || std::count(state.name.begin(), state.name.end(), name) != 1) {return false;}
+      const auto index = static_cast<size_t>(found - state.name.begin());
+      if (index >= state.position.size() || !std::isfinite(state.position[index])) {return false;}
+      positions.push_back(state.position[index]);
+    }
+    return positions.size() == 4;
+  }
+
+  void publishTaskNominal(TaskNominalControl & task, const std::vector<double> & velocity)
+  {
+    if (task.target.size() != 4 || task.joints.size() != 4) {return;}
+    sensor_msgs::msg::JointState command;
+    command.header.stamp = now();
+    command.name = task.joints;
+    command.position = task.target;
+    command.velocity = velocity;
+    task.publisher->publish(command);
+  }
+
+  void stopTaskNominals()
+  {
+    for (auto & task : task_nominal_controls_) {
+      if (task.moving) {
+        std::vector<double> measured;
+        if (taskJointPositions(task, measured)) {task.target = measured;}
+      }
+      task.moving = false;
+      publishTaskNominal(task, {0,0,0,0});
+    }
+  }
+
+  void publishTaskNominalJoystick()
+  {
+    auto & task = task_nominal_controls_.at(static_cast<size_t>(task_selected_nominal_));
+    const bool fresh = last_joy_msg_ && std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - task_last_joy_time_).count() <= task_joy_timeout_;
+    std::vector<double> measured;
+    if (!task.enabled || !fresh || !taskJointPositions(task, measured)) {
+      stopTaskNominals(); publishTaskGripperCommands(0.0); return;
+    }
+    const std::vector<int> axes = {alpha_axis_b_axis_, alpha_axis_c_axis_, alpha_axis_d_axis_, alpha_axis_e_axis_};
+    const std::vector<double> scales = task_selected_nominal_ == 0 ?
+      std::vector<double>{alpha_left_axis_b_velocity_scale_, alpha_left_axis_c_velocity_scale_,
+        alpha_left_axis_d_velocity_scale_, alpha_left_axis_e_velocity_scale_} :
+      std::vector<double>{alpha_right_axis_b_velocity_scale_, alpha_right_axis_c_velocity_scale_,
+        alpha_right_axis_d_velocity_scale_, alpha_right_axis_e_velocity_scale_};
+    std::vector<double> velocity(4, 0.0);
+    for (size_t i = 0; i < 4; ++i) {
+      if (!isValidAxisIndex(last_joy_msg_->axes, axes[i]) ||
+        !std::isfinite(last_joy_msg_->axes[static_cast<size_t>(axes[i])])) {
+        stopTaskNominals(); publishTaskGripperCommands(0.0); return;
+      }
+      velocity[i] = readAxis(last_joy_msg_->axes, axes[i]) * scales[i];
+    }
+    const bool moving = std::any_of(velocity.begin(), velocity.end(), [](double v) {return v != 0.0;});
+    if (moving || task.moving) {task.target = measured;}
+    task.moving = moving;
+    publishTaskNominal(task, velocity);
+    publishTaskGripperCommands(taskGripperVelocity());
+  }
+
+  void requestTaskRollPitchToggle()
+  {
+    if (!task_session_active_ || task_transition_in_progress_ || switch_in_progress_) {return;}
+    task_transition_in_progress_ = true;
+    zeroAllTaskCommands();
+    const bool allow = !task_allow_roll_pitch_;
+    taskCall(allow ? task_stabilize_enable_client_ : task_stabilize_disable_client_,
+      std::make_shared<std_srvs::srv::Trigger::Request>(),
+      [this, allow](std_srvs::srv::Trigger::Response::SharedPtr response) {
+        if (response && response->success) {task_allow_roll_pitch_ = allow;}
+        else {RCLCPP_ERROR(get_logger(), "Stabilize roll/pitch permission request failed");}
+        finishTaskTransition();
+      });
+  }
+
+  void selectTaskNominal(size_t index)
+  {
+    const auto previous_arm = task_gripper_selection_;
+    const auto arm = index == 0 ? AlphaArmSelection::Left : AlphaArmSelection::Right;
+    applyTaskControllerStates(true, taskGripperControllerStates(arm),
+      [this, index, arm, previous_arm](bool ok) {
+        if (ok) {
+          task_selected_pose_.clear();
+          task_selected_nominal_ = static_cast<int>(index);
+          task_gripper_selection_ = arm;
+          finishTaskTransition();
+          return;
+        }
+        RCLCPP_ERROR(get_logger(), "Nominal gripper switch failed; restoring previous selection");
+        applyTaskControllerStates(true, taskGripperControllerStates(previous_arm),
+          [this](bool restored) {
+            if (!restored) {
+              task_selected_pose_.clear(); task_selected_nominal_ = -1;
+              task_gripper_selection_ = AlphaArmSelection::None;
+            }
+            finishTaskTransition();
+          });
+      });
+  }
+
+  void requestTaskNominalToggle(size_t index)
+  {
+    if (!task_session_active_ || task_transition_in_progress_ || switch_in_progress_) {return;}
+    auto & task = task_nominal_controls_.at(index);
+    const bool enable = !task.enabled;
+    task_transition_in_progress_ = true;
+    zeroAllTaskCommands();
+    auto change_state = [this, index, enable](bool confirmed) {
+      if (!confirmed) {finishTaskTransition(); return;}
+      auto request = std::make_shared<TaskEnabledSrv::Request>();
+      request->task_id = task_nominal_controls_[index].id;
+      request->enabled = enable;
+      taskCall(task_enabled_client_, request,
+        [this, index, enable](TaskEnabledSrv::Response::SharedPtr response) {
+          if (!response || !response->success) {
+            RCLCPP_ERROR(get_logger(), "Nominal enable/disable failed"); finishTaskTransition(); return;
+          }
+          task_nominal_controls_[index].enabled = enable;
+          if (enable) {selectTaskNominal(index); return;}
+          if (task_selected_nominal_ == static_cast<int>(index)) {
+            task_selected_nominal_ = -1;
+            task_selected_pose_.clear();
+            applyTaskControllerStates(true, taskGripperControllerStates(AlphaArmSelection::None),
+              [this](bool ok) {
+                if (ok) {task_gripper_selection_ = AlphaArmSelection::None;}
+                else {RCLCPP_ERROR(get_logger(), "Failed to stop nominal gripper; zero maintained");}
+                finishTaskTransition();
+              });
+          } else {finishTaskTransition();}
+        });
+    };
+    if (!enable) {change_state(true); return;}
+    task.target = task.initial_target;
+    task_nominal_restore_index_ = static_cast<int>(index);
+    task_nominal_restore_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    task_nominal_restore_done_ = change_state;
+    publishTaskNominal(task, {0,0,0,0});
+  }
+
+  void processTaskManualButtons(const JoyMsg & msg, bool rb, bool lb, bool x, bool b)
+  {
+    const bool roll_pitch = rb && !lb && hatState(readAxis(msg.axes, hat_vertical_axis_)) > 0;
+    const bool nominal_x = x && !b && !rb && !lb;
+    const bool nominal_b = b && !x && !rb && !lb;
+    if (roll_pitch && !last_task_roll_pitch_combo_) {requestTaskRollPitchToggle();}
+    if (nominal_x && !last_task_nominal_x_) {requestTaskNominalToggle(0);}
+    if (nominal_b && !last_task_nominal_b_) {requestTaskNominalToggle(1);}
+    last_task_roll_pitch_combo_ = roll_pitch;
+    last_task_nominal_x_ = nominal_x;
+    last_task_nominal_b_ = nominal_b;
+  }
+
+  void selectTaskPose(size_t index)
+  {
+    const auto & task = task_pose_controls_.at(index);
+    const auto arm = taskPoseArm(index);
+    if (!task.enabled || (task_selected_pose_ == task.id && task_gripper_selection_ == arm)) {
+      finishTaskTransition();
+      return;
+    }
+    task_transition_in_progress_ = true;
+    publishTaskZero(task_stabilize_control_);
+    stopTaskNominals();
+    for (auto & previous : task_pose_controls_) {
+      if (previous.id == task_selected_pose_) {publishTaskZero(previous);}
+    }
+    publishTaskGripperCommands(0.0);
+    const auto previous_arm = task_gripper_selection_;
+    applyTaskControllerStates(true, taskGripperControllerStates(arm),
+      [this, index, arm, previous_arm](bool ok) {
+        if (ok) {
+          task_selected_pose_ = task_pose_controls_.at(index).id;
+          task_selected_nominal_ = -1;
+          task_gripper_selection_ = arm;
+          RCLCPP_INFO(get_logger(), "Joystick feedforward selected for '%s'; gripper: %s",
+            task_selected_pose_.c_str(), getAlphaArmSelectionLabel(arm).c_str());
+          finishTaskTransition();
+          return;
+        }
+        RCLCPP_ERROR(get_logger(), "Gripper controller switch failed; preserving previous task selection");
+        publishTaskGripperCommands(0.0);
+        applyTaskControllerStates(true, taskGripperControllerStates(previous_arm),
+          [this](bool restored) {
+            if (!restored) {
+              task_selected_pose_.clear();
+              task_selected_nominal_ = -1;
+              task_gripper_selection_ = AlphaArmSelection::None;
+              publishTaskGripperCommands(0.0);
+              RCLCPP_ERROR(get_logger(), "Gripper state restoration failed; joystick selection cleared");
+            }
+            finishTaskTransition();
+          });
+      });
+  }
+
+  void requestTaskPoseState(size_t index, bool enable)
+  {
+    if (!task_session_active_ || task_transition_in_progress_ || switch_in_progress_) {return;}
+    auto & task = task_pose_controls_.at(index);
+    if (enable && task.enabled) {
+      // Selecting an already enabled task must not reinitialize its pose goal.
+      selectTaskPose(index);
+      return;
+    }
+    if (!enable && !task.enabled) {return;}
+    if (enable && !taskPoseAvailable(task)) {
+      RCLCPP_WARN(get_logger(), "Cannot enable '%s': current pose unavailable", task.id.c_str());
+      return;
+    }
+    task_transition_in_progress_ = true;
+    publishTaskZero(task_stabilize_control_);
+    stopTaskNominals();
+    publishTaskGripperCommands(0.0);
+    // The command timer pauses during a service request, so clear its latched
+    // velocity until the response arrives, without changing the selected topic.
+    for (auto & control : task_pose_controls_) {
+      if (control.id == task_selected_pose_) {publishTaskZero(control);}
+    }
+    publishTaskZero(task);
+    auto request = std::make_shared<TaskEnabledSrv::Request>();
+    request->task_id = task.id;
+    request->enabled = enable;
+    taskCall(task_enabled_client_, request,
+      [this, index, enable](TaskEnabledSrv::Response::SharedPtr response) {
+        if (response && response->success) {
+          auto & task = task_pose_controls_[index];
+          task.enabled = enable;
+          RCLCPP_INFO(get_logger(), "Pose task '%s' %s", task.id.c_str(), enable ? "enabled" : "disabled");
+          if (enable) {
+            selectTaskPose(index);
+            return;
+          }
+          if (task_selected_pose_ == task.id) {
+            task_selected_pose_.clear();
+            publishTaskGripperCommands(0.0);
+            applyTaskControllerStates(true, taskGripperControllerStates(AlphaArmSelection::None),
+              [this](bool ok) {
+                if (ok) {task_gripper_selection_ = AlphaArmSelection::None;}
+                else {RCLCPP_ERROR(get_logger(), "Failed to deactivate gripper; zero command maintained");}
+                finishTaskTransition();
+              });
+            return;
+          }
+        } else {RCLCPP_ERROR(get_logger(), "Pose task state request failed");}
+        finishTaskTransition();
+      });
+  }
+
+  void resetTaskPoseSelectionEdges()
+  {
+    last_task_enable_hat_horizontal_state_ = 0;
+    last_task_enable_hat_vertical_state_ = 0;
+    last_task_disable_hat_horizontal_state_ = 0;
+    last_task_disable_hat_vertical_state_ = 0;
+    last_task_roll_pitch_combo_ = false;
+    last_task_nominal_x_ = false;
+    last_task_nominal_b_ = false;
+  }
+
+  void processTaskPoseCombination(int horizontal, int vertical, bool enable,
+    int & last_horizontal, int & last_vertical)
+  {
+    if (horizontal != last_horizontal) {
+      if (horizontal > 0) {requestTaskPoseState(0, enable);}
+      else if (horizontal < 0) {requestTaskPoseState(1, enable);}
+    }
+    if (vertical != last_vertical && vertical < 0) {requestTaskPoseState(2, enable);}
+    last_horizontal = horizontal;
+    last_vertical = vertical;
+  }
+
+  void processTaskPoseSelection(const JoyMsg & msg, bool rb, bool lb)
+  {
+    const int horizontal = hatState(readAxis(msg.axes, hat_horizontal_axis_));
+    const int vertical = hatState(readAxis(msg.axes, hat_vertical_axis_));
+    // Independent edges allow changing RB to LB while keeping the hat held.
+    // Pressing both modifiers at once performs neither action.
+    processTaskPoseCombination(rb && !lb ? horizontal : 0, rb && !lb ? vertical : 0, true,
+      last_task_enable_hat_horizontal_state_, last_task_enable_hat_vertical_state_);
+    processTaskPoseCombination(lb && !rb ? horizontal : 0, lb && !rb ? vertical : 0, false,
+      last_task_disable_hat_horizontal_state_, last_task_disable_hat_vertical_state_);
+  }
+
+  static int hatState(double value) {return value > 0.5 ? 1 : (value < -0.5 ? -1 : 0);}
+
+  void taskPriorityTimerCallback()
+  {
+    if (task_nominal_restore_done_ && std::chrono::steady_clock::now() >= task_nominal_restore_deadline_) {
+      auto done = std::move(task_nominal_restore_done_);
+      task_nominal_restore_done_ = {};
+      RCLCPP_ERROR(get_logger(), "Nominal target confirmation timed out");
+      done(false);
+    }
+    if (task_operation_failure_ && std::chrono::steady_clock::now() >= task_operation_deadline_) {
+      auto failure = std::move(task_operation_failure_);
+      task_operation_failure_ = {};
+      ++task_operation_;
+      switch_in_progress_ = false;
+      RCLCPP_ERROR(get_logger(), "Task priority service request timed out");
+      failure();
+    }
+    if (task_exit_requested_ && !switch_in_progress_ && !task_transition_in_progress_) {
+      task_exit_requested_ = false;
+      requestTaskPriorityExit();
+    }
+    if (!task_session_active_ || !task_owns_vehicle_ || task_transition_in_progress_ ||
+      teleop_mode_ != TeleopMode::Arm || (task_selected_pose_.empty() && task_selected_nominal_ < 0)) {
+      if (task_session_active_ || task_gripper_selection_ != AlphaArmSelection::None) {
+        publishTaskGripperCommands(0.0);
+        publishTaskZero(task_stabilize_control_);
+        stopTaskNominals();
+      }
+      return;
+    }
+    if (task_selected_nominal_ >= 0) {
+      publishTaskZero(task_stabilize_control_);
+      publishTaskNominalJoystick();
+      return;
+    }
+    for (auto & task : task_pose_controls_) {
+      if (task.id != task_selected_pose_) {continue;}
+      TwistStampedMsg command;
+      TwistStampedMsg stabilize_command;
+      // Zero stamp asks TF for the latest available reference orientation.
+      command.header.frame_id = task_command_frame_;
+      stabilize_command.header.frame_id = task_command_frame_;
+      const auto age = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - task_last_joy_time_).count();
+      double gripper_velocity = 0.0;
+      if (last_joy_msg_ && age <= task_joy_timeout_ && taskPoseAvailable(task)) {
+        gripper_velocity = taskGripperVelocity();
+        const bool lb = isValidButtonIndex(last_joy_msg_->buttons, lb_button_) &&
+          last_joy_msg_->buttons[static_cast<size_t>(lb_button_)] != 0;
+        if (lb) {
+          command.twist.angular.x = readAxis(last_joy_msg_->axes, roll_axis_) * roll_scale_;
+          command.twist.angular.y = readAxis(last_joy_msg_->axes, pitch_axis_) * pitch_scale_;
+          if (task.id != task_pose_controls_.at(2).id) {
+            command.twist.angular.y = -command.twist.angular.y;
+          }
+        } else {
+          command.twist.linear.x = readAxis(last_joy_msg_->axes, surge_axis_) * surge_scale_;
+          command.twist.linear.y = readAxis(last_joy_msg_->axes, sway_axis_) * sway_scale_;
+          command.twist.linear.z = -readAxis(last_joy_msg_->axes, heave_axis_) * heave_scale_;
+          command.twist.angular.z = readAxis(last_joy_msg_->axes, yaw_axis_) * yaw_scale_;
+        }
+      }
+      command.twist.linear.x *= task_feedforward_linear_gain_;
+      command.twist.linear.y *= task_feedforward_linear_gain_;
+      command.twist.linear.z *= task_feedforward_linear_gain_;
+      command.twist.angular.x *= task_feedforward_angular_gain_;
+      command.twist.angular.y *= task_feedforward_angular_gain_;
+      command.twist.angular.z *= task_feedforward_angular_gain_;
+      if (task.id == task_pose_controls_.at(2).id) {
+        stabilize_command.twist.angular.x = command.twist.angular.x;
+        stabilize_command.twist.angular.y = command.twist.angular.y;
+        command.twist.angular.x = 0.0;
+        command.twist.angular.y = 0.0;
+      }
+      task.publisher->publish(command);
+      task_stabilize_control_.publisher->publish(stabilize_command);
+      publishTaskGripperCommands(gripper_velocity);
+    }
+  }
+
   bool isControllerActive(
     const ControllerStateMap & controller_states,
     const std::string & controller_name) const
@@ -813,6 +1816,56 @@ private:
   }
 
   void requestControllerStates(
+    std::function<void(const ControllerStateMap &)> response_callback,
+    const char * busy_message)
+  {
+    if (switch_in_progress_) {
+      RCLCPP_WARN(get_logger(), "%s", busy_message);
+      return;
+    }
+    if (task_session_active_ || task_transition_in_progress_) {
+      requestTaskPriorityExit();
+      return;
+    }
+    // A vehicle without Alpha has no second manager.
+    if (!alpha_list_controllers_client_->wait_for_service(std::chrono::milliseconds(200))) {
+      if (task_owns_vehicle_) {
+        RCLCPP_ERROR(get_logger(), "Cannot take manual control while the Alpha manager is unavailable");
+        return;
+      }
+      requestVehicleControllerStates(response_callback, busy_message);
+      return;
+    }
+    switch_in_progress_ = true;
+    alpha_list_controllers_client_->async_send_request(
+      std::make_shared<ListControllersSrv::Request>(),
+      [this, response_callback, busy_message](rclcpp::Client<ListControllersSrv>::SharedFuture future) {
+        switch_in_progress_ = false;
+        bool active = false;
+        for (const auto & controller : future.get()->controller) {
+          if (controller.name == task_priority_controller_name_) {
+            active = controller.state == "active";
+          }
+        }
+        task_owns_vehicle_ = active;
+        if (!active) {
+          requestVehicleControllerStates(response_callback, busy_message);
+          return;
+        }
+        sendSwitchRequest(alpha_switch_controller_client_, alpha_controller_switch_service_,
+          {}, {task_priority_controller_name_},
+          [this, response_callback, busy_message](rclcpp::Client<SwitchControllerSrv>::SharedFuture stopped) {
+            if (!stopped.get()->ok) {
+              RCLCPP_ERROR(get_logger(), "Failed to stop task priority before manual vehicle control");
+              return;
+            }
+            task_owns_vehicle_ = false;
+            requestVehicleControllerStates(response_callback, busy_message);
+          });
+      });
+  }
+
+  void requestVehicleControllerStates(
     std::function<void(const ControllerStateMap &)> response_callback,
     const char * busy_message)
   {
@@ -913,6 +1966,8 @@ private:
     }
 
     sendSwitchRequest(
+      switch_controller_client_,
+      controller_switch_service_,
       activate_controllers,
       deactivate_controllers,
       [this, enable](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
@@ -1002,6 +2057,8 @@ private:
     }
 
     sendSwitchRequest(
+      switch_controller_client_,
+      controller_switch_service_,
       activate_controllers,
       deactivate_controllers,
       [this, enable](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
@@ -1091,6 +2148,8 @@ private:
     }
 
     sendSwitchRequest(
+      switch_controller_client_,
+      controller_switch_service_,
       activate_controllers,
       deactivate_controllers,
       [this, enable](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
@@ -1182,6 +2241,8 @@ private:
     }
 
     sendSwitchRequest(
+      switch_controller_client_,
+      controller_switch_service_,
       activate_controllers,
       deactivate_controllers,
       [this, enable](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
@@ -1271,6 +2332,8 @@ private:
     }
 
     sendSwitchRequest(
+      switch_controller_client_,
+      controller_switch_service_,
       activate_controllers,
       deactivate_controllers,
       [this, enable](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
@@ -1304,20 +2367,24 @@ private:
   }
 
   void sendSwitchRequest(
+    const rclcpp::Client<SwitchControllerSrv>::SharedPtr & switch_controller_client,
+    const std::string & controller_switch_service,
     const std::vector<std::string> & activate_controllers,
     const std::vector<std::string> & deactivate_controllers,
-    std::function<void(rclcpp::Client<SwitchControllerSrv>::SharedFuture)> response_callback)
+    std::function<void(rclcpp::Client<SwitchControllerSrv>::SharedFuture)> response_callback,
+    bool activate_asap = true,
+    int timeout_seconds = 2)
   {
     if (switch_in_progress_) {
       RCLCPP_WARN(get_logger(), "Ignoring toggle request because a switch is already in progress.");
       return;
     }
 
-    if (!switch_controller_client_->wait_for_service(std::chrono::milliseconds(200))) {
+    if (!switch_controller_client->wait_for_service(std::chrono::milliseconds(200))) {
       RCLCPP_WARN(
         get_logger(),
         "Controller switch service '%s' is not available.",
-        controller_switch_service_.c_str());
+        controller_switch_service.c_str());
       return;
     }
 
@@ -1325,12 +2392,12 @@ private:
     request->activate_controllers = activate_controllers;
     request->deactivate_controllers = deactivate_controllers;
     request->strictness = SwitchControllerSrv::Request::STRICT;
-    request->activate_asap = true;
-    request->timeout.sec = 2;
+    request->activate_asap = activate_asap;
+    request->timeout.sec = timeout_seconds;
     request->timeout.nanosec = 0;
 
     switch_in_progress_ = true;
-    const auto future = switch_controller_client_->async_send_request(
+    const auto future = switch_controller_client->async_send_request(
       request,
       [this, response_callback](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
       {
@@ -1369,6 +2436,11 @@ private:
 
   void requestAlphaControllerSelection(AlphaArmSelection selection)
   {
+    if (task_session_active_ || task_owns_vehicle_ || task_transition_in_progress_) {
+      pending_alpha_selection_ = selection;
+      requestTaskPriorityExit();
+      return;
+    }
     if (switch_in_progress_) {
       RCLCPP_WARN(
         get_logger(),
@@ -1376,17 +2448,17 @@ private:
       return;
     }
 
-    if (!list_controllers_client_->wait_for_service(std::chrono::milliseconds(200))) {
+    if (!alpha_list_controllers_client_->wait_for_service(std::chrono::milliseconds(200))) {
       RCLCPP_WARN(
         get_logger(),
         "Controller list service '%s' is not available.",
-        controller_list_service_.c_str());
+        alpha_controller_list_service_.c_str());
       return;
     }
 
     switch_in_progress_ = true;
     auto request = std::make_shared<ListControllersSrv::Request>();
-    const auto future = list_controllers_client_->async_send_request(
+    const auto future = alpha_list_controllers_client_->async_send_request(
       request,
       [this, selection](rclcpp::Client<ListControllersSrv>::SharedFuture future_response)
       {
@@ -1433,6 +2505,8 @@ private:
         }
 
         sendSwitchRequest(
+          alpha_switch_controller_client_,
+          alpha_controller_switch_service_,
           activate_controllers,
           deactivate_controllers,
           [this, selection](rclcpp::Client<SwitchControllerSrv>::SharedFuture switch_future)
@@ -1449,7 +2523,9 @@ private:
               "Active Alpha controller: %s %s.",
               getAlphaControllerModeLabel(alpha_controller_mode_).c_str(),
               getAlphaArmSelectionLabel(selection).c_str());
-          });
+          },
+          false,
+          0);
       });
 
     (void)future;
@@ -1457,6 +2533,9 @@ private:
 
   void setAlphaControllerMode(AlphaControllerMode mode)
   {
+    if (task_session_active_ || task_owns_vehicle_ || task_transition_in_progress_) {
+      requestTaskPriorityExit();
+    }
     if (alpha_controller_mode_ == mode) {
       return;
     }
@@ -1475,6 +2554,11 @@ private:
       return;
     }
 
+    if (mode == TeleopMode::Auv) {
+      pending_alpha_selection_ = AlphaArmSelection::None;
+      requestTaskPriorityExit();
+    }
+    resetTaskPoseSelectionEdges();
     teleop_mode_ = mode;
     RCLCPP_INFO(
       get_logger(),
@@ -1524,6 +2608,7 @@ private:
   std::vector<std::string> getAllAlphaControllerNames() const
   {
     return {
+      task_priority_controller_name_,
       alpha_left_forward_velocity_controller_name_,
       alpha_right_forward_velocity_controller_name_,
       alpha_left_gripper_velocity_controller_name_,
@@ -1713,12 +2798,63 @@ private:
   bool last_left_stick_button_state_{false};
   bool last_right_stick_button_state_{false};
   bool switch_in_progress_{false};
+  bool task_owns_vehicle_{false};
+  std::string task_priority_controller_name_;
+  bool task_session_active_{false};
+  bool task_activation_attempted_{false};
+  bool task_transition_in_progress_{false};
+  bool task_exit_requested_{false};
+  bool task_exiting_{false};
+  uint64_t task_operation_{0};
+  std::chrono::steady_clock::time_point task_operation_deadline_;
+  std::chrono::steady_clock::time_point task_last_joy_time_;
+  std::function<void()> task_operation_failure_;
+  double task_joy_timeout_{0.5};
+  double task_feedforward_linear_gain_{0.2};
+  double task_feedforward_angular_gain_{0.2};
+  std::string task_command_frame_;
+  std::string task_world_frame_;
+  std::vector<TaskPoseControl> task_pose_controls_;
+  TaskPoseControl task_stabilize_control_;
+  std::vector<TaskNominalControl> task_nominal_controls_;
+  int task_selected_nominal_ = -1;
+  bool task_allow_roll_pitch_ = false;
+  bool last_task_roll_pitch_combo_ = false;
+  bool last_task_nominal_x_ = false;
+  bool last_task_nominal_b_ = false;
+  rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr task_stabilize_enable_client_;
+  rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr task_stabilize_disable_client_;
+  rclcpp::Client<rcl_interfaces::srv::GetParameters>::SharedPtr task_parameters_client_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr task_joint_state_sub_;
+  sensor_msgs::msg::JointState::SharedPtr task_joint_state_;
+  std::chrono::steady_clock::time_point task_joint_state_time_;
+  std::function<void(bool)> task_nominal_restore_done_;
+  int task_nominal_restore_index_ = -1;
+  std::chrono::steady_clock::time_point task_nominal_restore_deadline_;
+  std::string task_selected_pose_;
+  AlphaArmSelection task_gripper_selection_{AlphaArmSelection::None};
+  int last_task_enable_hat_horizontal_state_{0};
+  int last_task_enable_hat_vertical_state_{0};
+  int last_task_disable_hat_horizontal_state_{0};
+  int last_task_disable_hat_vertical_state_{0};
+  ControllerStateMap task_vehicle_snapshot_;
+  ControllerStateMap task_arm_snapshot_;
+  AlphaArmSelection pending_alpha_selection_{AlphaArmSelection::None};
+  rclcpp::Client<TaskEnabledSrv>::SharedPtr task_enabled_client_;
+  rclcpp::Client<ConfigureControllerSrv>::SharedPtr task_configure_client_;
+  std::unique_ptr<tf2_ros::Buffer> task_tf_buffer_;
+  std::unique_ptr<tf2_ros::TransformListener> task_tf_listener_;
+  rclcpp::Publisher<TwistMsg>::SharedPtr task_base_zero_pub_;
+  rclcpp::TimerBase::SharedPtr task_timer_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr task_active_sub_;
   int last_hat_horizontal_state_{0};
   int last_hat_vertical_state_{0};
 
   std::string joy_topic_;
   std::string controller_switch_service_;
   std::string controller_list_service_;
+  std::string alpha_controller_switch_service_;
+  std::string alpha_controller_list_service_;
   std::string body_force_controller_name_;
   std::string body_velocity_controller_name_;
   std::string position_hold_controller_name_;
@@ -1812,6 +2948,8 @@ private:
   rclcpp::Publisher<TwistStampedMsg>::SharedPtr alpha_right_cartesian_velocity_command_pub_;
   rclcpp::Client<ListControllersSrv>::SharedPtr list_controllers_client_;
   rclcpp::Client<SwitchControllerSrv>::SharedPtr switch_controller_client_;
+  rclcpp::Client<ListControllersSrv>::SharedPtr alpha_list_controllers_client_;
+  rclcpp::Client<SwitchControllerSrv>::SharedPtr alpha_switch_controller_client_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr stabilize_enable_roll_pitch_client_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr stabilize_disable_roll_pitch_client_;
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr depth_hold_enable_roll_pitch_client_;
@@ -1821,6 +2959,7 @@ private:
   rclcpp::TimerBase::SharedPtr alpha_cartesian_timer_;
 };
 
+#ifndef SURA_TELEOP_NO_MAIN
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
@@ -1828,3 +2967,5 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return 0;
 }
+
+#endif

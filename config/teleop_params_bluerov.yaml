@@ -4,6 +4,8 @@ sura_teleop:
     joy_topic: /joy
     controller_switch_service: /sura/controller/controller_manager/switch_controller
     controller_list_service: /sura/controller/controller_manager/list_controllers
+    alpha_controller_switch_service: /sura/alpha/controller/controller_manager/switch_controller
+    alpha_controller_list_service: /sura/alpha/controller/controller_manager/list_controllers
 
     body_force_controller:
       name: body_force
@@ -71,11 +73,11 @@ sura_teleop:
 
     alpha_left_forward_velocity_controller:
       name: alpha_left_forward_velocity_controller
-      command_topic: /sura/controller/alpha_left_forward_velocity_controller/commands
+      command_topic: /sura/alpha/controller/alpha_left_forward_velocity_controller/commands
 
     alpha_right_forward_velocity_controller:
       name: alpha_right_forward_velocity_controller
-      command_topic: /sura/controller/alpha_right_forward_velocity_controller/commands
+      command_topic: /sura/alpha/controller/alpha_right_forward_velocity_controller/commands
 
     alpha_left_joint_trajectory_controller:
       name: alpha_left_joint_trajectory_controller

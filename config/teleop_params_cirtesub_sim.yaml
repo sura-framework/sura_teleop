@@ -9,14 +9,14 @@ sura_teleop:
 
     task_priority_controller:
       name: task_priority_controller
-      task_topic_prefix: /sura/controller/task_priority/tasks
+      task_topic_prefix: /sura/alpha/controller/task_priority/tasks
       set_task_enabled_service: /set_task_enabled
       world_frame: world_ned
       command_frame: cirtesub/base_link
       task_ids: [left_pose, right_pose, base_pose]
       stabilize_task_id: stabilize
       nominal_task_ids: [left_arm_nominal, right_arm_nominal]
-      joint_states_topic: /sura/joint_states
+      joint_states_topic: /sura/alpha/joint_states
       frame_ids: [cirtesub/alpha_left/ee_base_link, cirtesub/alpha_right/ee_base_link, cirtesub/base_link]
       joy_timeout: 0.5
       feedforward_linear_gain: 0.2

@@ -61,18 +61,34 @@ pueden coexistir y los sticks controlan la última activada. Se conservan las
 tareas de pose y las prioridades superiores, que pueden limitar el movimiento.
 Las combinaciones con RB/LB mantienen su función anterior.
 
-Cada activación recupera nombres y objetivos de la configuración del controlador,
-restaura la postura nominal y espera su confirmación en el estado de la tarea
-antes de habilitarla y seleccionar su gripper. Se usa `parameters_service`, o
-el servicio `get_parameters` del nodo del controlador deducido del manager Alpha.
+Al entrar en task priority se recuperan nombres y objetivos de la configuración
+del controlador. Cada activación envía una sola vez la postura nominal precargada
+con velocidades cero y espera su confirmación en el estado de la tarea antes de
+habilitarla y seleccionar su gripper. Sin mover los sticks no se repite el setpoint.
+Se usa `parameters_service`, o el servicio `get_parameters` del nodo del controlador
+deducido del manager Alpha.
 
 Los ejes B–E usan el mismo mapeo y las mismas escalas que el modo joint manual.
 Si se mueve cualquier eje, el teleop envía las cuatro posiciones actuales y las
 velocidades en un `sensor_msgs/JointState` al tópico `<nominal>/joint_command`.
-Al soltar captura las cuatro posiciones alcanzadas; los siguientes mensajes
-cero conservan ese objetivo. Los datos articulares se buscan por nombre en
-`joint_states_topic` (`/cirtesub/joint_states` en los perfiles CIRTESUB).
+Durante el movimiento se publica una vez por ciclo del temporizador (`rate`,
+20 Hz por defecto), incluso con el stick fijo; recibir más mensajes del joystick
+no aumenta esa frecuencia. Al soltar todos los ejes se envía una única orden con
+las cuatro posiciones alcanzadas y velocidades cero. Después se conserva ese
+objetivo sin publicar más setpoints hasta volver a mover los ejes o reactivar la
+tarea. Las paradas por cambio de tarea o modo son inmediatas y no se repiten en
+reposo; tampoco se envían setpoints a las otras nominales en reposo.
+Los datos articulares se buscan por nombre en `joint_states_topic`
+(`/sura/alpha/joint_states` en los perfiles CIRTESUB, adaptado al namespace).
+Se conserva la última muestra de cada brazo por separado: los mensajes de
+propulsores o del otro brazo no sustituyen sus medidas ni renuevan su antigüedad.
+Si una muestra contiene joints de ese brazo pero está incompleta o tiene valores
+inválidos, se bloquea el mando hasta recibir una muestra válida de ese brazo.
 Datos ausentes, inválidos o antiguos detienen las velocidades y el gripper.
+El teleop muestra un aviso limitado a uno cada dos segundos si faltan posiciones
+válidas para la nominal seleccionada, indicando el tópico de entrada.
+Al detener se usan posiciones medidas válidas; si no están disponibles, se
+conserva la última referencia válida enviada y se ponen las velocidades a cero.
 La tarea también borra el feedforward si no recibe comandos durante 0,5 s.
 
 Seleccionar una pose detiene las velocidades nominales sin deshabilitar sus

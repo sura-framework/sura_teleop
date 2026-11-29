@@ -46,14 +46,14 @@ public:
       "alpha_controller_list_service",
       "/cirtesub/alpha/controller/controller_manager/list_controllers");
     declare_parameter<std::string>("task_priority_controller.name", "task_priority_controller");
-    declare_parameter<std::string>("task_priority_controller.task_topic_prefix", "/cirtesub/controller/task_priority/tasks");
+    declare_parameter<std::string>("task_priority_controller.task_topic_prefix", "/cirtesub/alpha/controller/task_priority/tasks");
     declare_parameter<std::string>("task_priority_controller.set_task_enabled_service", "/set_task_enabled");
     declare_parameter<std::string>("task_priority_controller.world_frame", "world_ned");
     declare_parameter<std::string>("task_priority_controller.command_frame", "cirtesub/base_link");
     declare_parameter<std::vector<std::string>>("task_priority_controller.task_ids", {"left_pose", "right_pose", "base_pose"});
     declare_parameter<std::string>("task_priority_controller.stabilize_task_id", "stabilize");
     declare_parameter<std::vector<std::string>>("task_priority_controller.nominal_task_ids", {"left_arm_nominal", "right_arm_nominal"});
-    declare_parameter<std::string>("task_priority_controller.joint_states_topic", "/cirtesub/joint_states");
+    declare_parameter<std::string>("task_priority_controller.joint_states_topic", "/cirtesub/alpha/joint_states");
     declare_parameter<std::string>("task_priority_controller.parameters_service", "");
     declare_parameter<std::vector<std::string>>("task_priority_controller.frame_ids", {
       "cirtesub/alpha_left/ee_base_link", "cirtesub/alpha_right/ee_base_link", "cirtesub/base_link"});
@@ -497,8 +497,7 @@ public:
     task_joint_state_sub_ = create_subscription<sensor_msgs::msg::JointState>(
       get_parameter("task_priority_controller.joint_states_topic").as_string(), rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::JointState::SharedPtr msg) {
-        task_joint_state_ = msg;
-        task_joint_state_time_ = std::chrono::steady_clock::now();
+        cacheTaskJointState(msg);
       });
     auto parameters_service = get_parameter("task_priority_controller.parameters_service").as_string();
     if (parameters_service.empty()) {
@@ -958,10 +957,13 @@ private:
   {
     std::string id;
     bool enabled{false};
+    // True only while the last published command contains nonzero velocities.
     bool moving{false};
     std::vector<std::string> joints;
     std::vector<double> initial_target;
     std::vector<double> target;
+    sensor_msgs::msg::JointState::SharedPtr joint_state;
+    std::chrono::steady_clock::time_point joint_state_time;
     rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr publisher;
     rclcpp::Subscription<task_priority_kinematic_control::msg::TaskState>::SharedPtr state_sub;
   };
@@ -1146,6 +1148,7 @@ private:
           nominal.initial_target = target.double_array_value;
           nominal.target = nominal.initial_target;
           nominal.moving = false;
+          nominal.joint_state.reset();
         }
         done(true);
       });
@@ -1421,11 +1424,29 @@ private:
     return 0.0;
   }
 
+  void cacheTaskJointState(const sensor_msgs::msg::JointState::SharedPtr & msg)
+  {
+    if (!msg) {return;}
+    const auto received = std::chrono::steady_clock::now();
+    for (auto & task : task_nominal_controls_) {
+      // A shared topic can interleave vehicle, left-arm and right-arm samples.
+      // Unrelated samples must neither replace nor refresh this arm's feedback.
+      const bool relevant = std::any_of(task.joints.begin(), task.joints.end(),
+        [&msg](const std::string & joint) {
+          return std::find(msg->name.begin(), msg->name.end(), joint) != msg->name.end();
+        });
+      if (relevant) {
+        task.joint_state = msg;
+        task.joint_state_time = received;
+      }
+    }
+  }
+
   bool taskJointPositions(const TaskNominalControl & task, std::vector<double> & positions) const
   {
-    if (!task_joint_state_ || std::chrono::duration<double>(std::chrono::steady_clock::now() -
-      task_joint_state_time_).count() > task_joy_timeout_) {return false;}
-    const auto & state = *task_joint_state_;
+    if (!task.joint_state || std::chrono::duration<double>(std::chrono::steady_clock::now() -
+      task.joint_state_time).count() > task_joy_timeout_) {return false;}
+    const auto & state = *task.joint_state;
     if (state.header.stamp.sec != 0 || state.header.stamp.nanosec != 0) {
       const double age = (now() - rclcpp::Time(state.header.stamp)).seconds();
       if (age < -0.05 || age > task_joy_timeout_) {return false;}
@@ -1443,23 +1464,22 @@ private:
 
   void publishTaskNominal(TaskNominalControl & task, const std::vector<double> & velocity)
   {
-    if (task.target.size() != 4 || task.joints.size() != 4) {return;}
+    if (task.target.size() != 4 || task.joints.size() != 4 || velocity.size() != 4) {return;}
     sensor_msgs::msg::JointState command;
     command.header.stamp = now();
     command.name = task.joints;
     command.position = task.target;
     command.velocity = velocity;
     task.publisher->publish(command);
+    task.moving = std::any_of(velocity.begin(), velocity.end(), [](double v) {return v != 0.0;});
   }
 
   void stopTaskNominals()
   {
     for (auto & task : task_nominal_controls_) {
-      if (task.moving) {
-        std::vector<double> measured;
-        if (taskJointPositions(task, measured)) {task.target = measured;}
-      }
-      task.moving = false;
+      if (!task.moving) {continue;}
+      std::vector<double> measured;
+      if (taskJointPositions(task, measured)) {task.target = measured;}
       publishTaskNominal(task, {0,0,0,0});
     }
   }
@@ -1470,7 +1490,13 @@ private:
     const bool fresh = last_joy_msg_ && std::chrono::duration<double>(
       std::chrono::steady_clock::now() - task_last_joy_time_).count() <= task_joy_timeout_;
     std::vector<double> measured;
-    if (!task.enabled || !fresh || !taskJointPositions(task, measured)) {
+    if (!task.enabled || !fresh) {
+      stopTaskNominals(); publishTaskGripperCommands(0.0); return;
+    }
+    if (!taskJointPositions(task, measured)) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "Manual control of '%s' blocked: waiting for complete, finite and recent joint positions on '%s'",
+        task.id.c_str(), task_joint_state_sub_->get_topic_name());
       stopTaskNominals(); publishTaskGripperCommands(0.0); return;
     }
     const std::vector<int> axes = {alpha_axis_b_axis_, alpha_axis_c_axis_, alpha_axis_d_axis_, alpha_axis_e_axis_};
@@ -1488,9 +1514,12 @@ private:
       velocity[i] = readAxis(last_joy_msg_->axes, axes[i]) * scales[i];
     }
     const bool moving = std::any_of(velocity.begin(), velocity.end(), [](double v) {return v != 0.0;});
-    if (moving || task.moving) {task.target = measured;}
-    task.moving = moving;
-    publishTaskNominal(task, velocity);
+    // Refresh the measured target while moving, then capture it once on release.
+    // Idle cycles must not resend the preset or overwrite a retained target.
+    if (moving || task.moving) {
+      task.target = measured;
+      publishTaskNominal(task, velocity);
+    }
     publishTaskGripperCommands(taskGripperVelocity());
   }
 
@@ -2826,8 +2855,6 @@ private:
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr task_stabilize_disable_client_;
   rclcpp::Client<rcl_interfaces::srv::GetParameters>::SharedPtr task_parameters_client_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr task_joint_state_sub_;
-  sensor_msgs::msg::JointState::SharedPtr task_joint_state_;
-  std::chrono::steady_clock::time_point task_joint_state_time_;
   std::function<void(bool)> task_nominal_restore_done_;
   int task_nominal_restore_index_ = -1;
   std::chrono::steady_clock::time_point task_nominal_restore_deadline_;

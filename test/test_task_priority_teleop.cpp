@@ -38,6 +38,7 @@ protected:
   std::vector<rclcpp::Publisher<task_priority_kinematic_control::msg::TaskState>::SharedPtr> nominal_state_pubs;
   std::vector<sensor_msgs::msg::JointState> nominal_commands = std::vector<sensor_msgs::msg::JointState>(2);
   std::vector<int> nominal_messages{0,0};
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_state_pub;
 
   static void SetUpTestSuite() {rclcpp::init(0, nullptr);}
   static void TearDownTestSuite() {rclcpp::shutdown();}
@@ -54,6 +55,7 @@ protected:
       rclcpp::Parameter("alpha_controller_list_service", "/task_priority_teleop_test/alpha/controller_manager/list_controllers"),
       rclcpp::Parameter("task_priority_controller.set_task_enabled_service", "/task_priority_teleop_test/set_task_enabled"),
       rclcpp::Parameter("task_priority_controller.task_topic_prefix", "/task_priority_teleop_test/tasks"),
+      rclcpp::Parameter("task_priority_controller.joint_states_topic", "/task_priority_teleop_test/joint_states"),
       rclcpp::Parameter("depth_hold_controller.enable_roll_pitch_service", "/task_priority_teleop_test/depth_hold/enable_roll_pitch"),
       rclcpp::Parameter("body_force_controller.command_topic", "/task_priority_teleop_test/body_force"),
       rclcpp::Parameter("body_velocity_controller.setpoint_topic", "/task_priority_teleop_test/vehicle/setpoint"),
@@ -133,6 +135,15 @@ protected:
     }
     executor.add_node(server);
     executor.add_node(teleop);
+    joint_state_pub = server->create_publisher<sensor_msgs::msg::JointState>(
+      "/task_priority_teleop_test/joint_states", rclcpp::SensorDataQoS());
+    const auto feedback_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (joint_state_pub->get_subscription_count() == 0 &&
+      std::chrono::steady_clock::now() < feedback_deadline) {
+      executor.spin_some();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GT(joint_state_pub->get_subscription_count(), 0U);
     ASSERT_TRUE(teleop->list_controllers_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->alpha_list_controllers_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->alpha_switch_controller_client_->wait_for_service(std::chrono::seconds(2)));
@@ -143,6 +154,18 @@ protected:
     ASSERT_TRUE(teleop->depth_hold_enable_roll_pitch_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->task_stabilize_disable_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->task_stabilize_enable_client_->wait_for_service(std::chrono::seconds(2)));
+    // Activation is a single publication, so both directions must be discovered.
+    for (size_t i = 0; i < nominal_subs.size(); ++i) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while ((teleop->task_nominal_controls_[i].publisher->get_subscription_count() == 0 ||
+        nominal_state_pubs[i]->get_subscription_count() == 0) &&
+        std::chrono::steady_clock::now() < deadline) {
+        executor.spin_some();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      ASSERT_GT(teleop->task_nominal_controls_[i].publisher->get_subscription_count(), 0U);
+      ASSERT_GT(nominal_state_pubs[i]->get_subscription_count(), 0U);
+    }
     teleop->setTeleopMode(CirtesubTeleop::TeleopMode::Arm);
   }
 
@@ -256,10 +279,21 @@ protected:
         state->name.push_back(task.joints[i]); state->position.push_back(offset + i * 0.1);
       }
     }
-    teleop->task_joint_state_ = state;
-    teleop->task_joint_state_time_ = std::chrono::steady_clock::now();
+    teleop->cacheTaskJointState(state);
   }
-  void nominalJoystick(bool moving, bool stale = false)
+  sensor_msgs::msg::JointState armJointSample(size_t arm, double offset)
+  {
+    sensor_msgs::msg::JointState state;
+    state.name = teleop->task_nominal_controls_.at(arm).joints;
+    for (size_t i = 0; i < state.name.size(); ++i) {state.position.push_back(offset + i * 0.1);}
+    return state;
+  }
+  void publishJointSample(const sensor_msgs::msg::JointState & state)
+  {
+    joint_state_pub->publish(state);
+    drainCallbacks();
+  }
+  void setNominalJoystick(bool moving, bool stale = false)
   {
     auto joy = std::make_shared<sensor_msgs::msg::Joy>();
     joy->axes.resize(8); joy->buttons.resize(11);
@@ -268,15 +302,83 @@ protected:
     teleop->last_joy_msg_ = joy;
     teleop->task_last_joy_time_ = std::chrono::steady_clock::now() -
       (stale ? std::chrono::seconds(1) : std::chrono::seconds(0));
-    const auto before = nominal_messages.at(static_cast<size_t>(selectedNominal()));
-    teleop->taskPriorityTimerCallback();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-    while (nominal_messages.at(static_cast<size_t>(selectedNominal())) == before &&
-      std::chrono::steady_clock::now() < deadline) {executor.spin_some();}
-    ASSERT_GT(nominal_messages.at(static_cast<size_t>(selectedNominal())), before);
-    drainGrippers();
   }
-  void loseJointMeasurements() {teleop->task_joint_state_.reset();}
+  void nominalTick(bool expect_message = false)
+  {
+    const auto before = nominal_messages;
+    const int selected = selectedNominal();
+    ASSERT_TRUE(!expect_message || selected >= 0);
+    teleop->taskPriorityTimerCallback();
+    if (expect_message) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      while (nominal_messages.at(static_cast<size_t>(selected)) == before.at(static_cast<size_t>(selected)) &&
+        std::chrono::steady_clock::now() < deadline) {
+        executor.spin_some();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    drainCallbacks();
+    for (size_t i = 0; i < nominal_messages.size(); ++i) {
+      const int expected = expect_message && selected == static_cast<int>(i) ? 1 : 0;
+      EXPECT_EQ(nominal_messages[i], before[i] + expected);
+    }
+  }
+  void nominalJoystick(bool moving, bool stale = false, bool expect_message = true)
+  {
+    setNominalJoystick(moving, stale);
+    nominalTick(expect_message);
+  }
+  void setNominalAxis(size_t joint, float value)
+  {
+    const int axes[] = {teleop->alpha_axis_b_axis_, teleop->alpha_axis_c_axis_,
+      teleop->alpha_axis_d_axis_, teleop->alpha_axis_e_axis_};
+    teleop->last_joy_msg_->axes.at(static_cast<size_t>(axes[joint])) = value;
+  }
+  void repeatJoy(size_t count)
+  {
+    const auto joy = teleop->last_joy_msg_;
+    for (size_t i = 0; i < count; ++i) {teleop->joyCallback(joy);}
+    drainCallbacks();
+  }
+  enum class NominalFault
+  {
+    MissingJoints, StaleJoints, StaleJointStamp, FutureJointStamp, MissingJointName,
+    DuplicateJointName, TruncatedJointPositions, NonfiniteJointPosition,
+    MissingAxis, NonfiniteAxis, StaleJoy
+  };
+  void invalidateNominalInput(NominalFault fault)
+  {
+    const auto joint = static_cast<size_t>(selectedNominal()) * 4;
+    auto & task = teleop->task_nominal_controls_.at(static_cast<size_t>(selectedNominal()));
+    switch (fault) {
+      case NominalFault::MissingJoints:
+        loseJointMeasurements(); break;
+      case NominalFault::StaleJoints:
+        task.joint_state_time -= std::chrono::seconds(1); break;
+      case NominalFault::StaleJointStamp:
+        task.joint_state->header.stamp = teleop->now() - rclcpp::Duration::from_seconds(1); break;
+      case NominalFault::FutureJointStamp:
+        task.joint_state->header.stamp = teleop->now() + rclcpp::Duration::from_seconds(1); break;
+      case NominalFault::MissingJointName:
+        task.joint_state->name[joint] = "unknown_joint"; break;
+      case NominalFault::DuplicateJointName:
+        task.joint_state->name[joint + 1] = task.joint_state->name[joint]; break;
+      case NominalFault::TruncatedJointPositions:
+        task.joint_state->position.resize(joint); break;
+      case NominalFault::NonfiniteJointPosition:
+        task.joint_state->position[joint] = std::numeric_limits<double>::quiet_NaN(); break;
+      case NominalFault::MissingAxis:
+        teleop->last_joy_msg_->axes.clear(); break;
+      case NominalFault::NonfiniteAxis:
+        setNominalAxis(0, std::numeric_limits<float>::quiet_NaN()); break;
+      case NominalFault::StaleJoy:
+        teleop->task_last_joy_time_ -= std::chrono::seconds(1); break;
+    }
+  }
+  void loseJointMeasurements()
+  {
+    for (auto & task : teleop->task_nominal_controls_) {task.joint_state.reset();}
+  }
   void drainCallbacks()
   {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
@@ -484,24 +586,157 @@ TEST_F(TaskPriorityTeleopTest, NominalsCoexistAndKeepPoseTasksWhileButtonsToggle
 
 TEST_F(TaskPriorityTeleopTest, NominalCapturesWholeArmHoldsOnReleaseAndRestoresConfiguredPosture)
 {
-  enter(); nominalToggle(1); subscribeGrippers();
-  EXPECT_EQ(nominal_commands[1].position, (std::vector<double>{1,2,3,4}));
-  seedJoints(0.2); nominalJoystick(true);
-  for (size_t i = 0; i < 4; ++i) {EXPECT_NEAR(nominal_commands[1].position[i], 0.2 + 0.1 * i, 1e-12);}
-  EXPECT_NEAR(nominal_commands[1].velocity[0], 0.3, 1e-7);
-  EXPECT_GT(right_gripper_command, 0);
-  EXPECT_DOUBLE_EQ(left_gripper_command, 0);
-  seedJoints(0.3); nominalJoystick(false);
-  const auto held = nominal_commands[1].position;
-  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0,0,0,0}));
-  seedJoints(0.7); nominalJoystick(false);
-  EXPECT_EQ(nominal_commands[1].position, held);
-  nominalJoystick(true); nominalJoystick(true, true);
-  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0,0,0,0}));
-  EXPECT_DOUBLE_EQ(right_gripper_command, 0);
-  nominalToggle(1); nominalToggle(1);
-  EXPECT_EQ(nominal_commands[1].position, (std::vector<double>{1,2,3,4}));
+  enter(); subscribeGrippers();
+  EXPECT_EQ(nominal_messages, (std::vector<int>{0,0}));
+  for (size_t arm = 0; arm < 2; ++arm) {
+    SCOPED_TRACE(arm);
+    const auto before = nominal_messages;
+    nominalToggle(arm); drainCallbacks();
+    EXPECT_EQ(nominal_messages[arm], before[arm] + 1);
+    EXPECT_EQ(nominal_messages[1 - arm], before[1 - arm]);
+    EXPECT_EQ(nominal_commands[arm].position, (std::vector<double>{1,2,3,4}));
+    EXPECT_EQ(nominal_commands[arm].velocity, (std::vector<double>{0,0,0,0}));
+    ASSERT_EQ(nominal_commands[arm].position.size(), 4U);
+    ASSERT_EQ(nominal_commands[arm].velocity.size(), 4U);
+    loseJointMeasurements();
+    nominalTick();  // No measurements yet: do not repeat or replace the preset.
+    seedJoints(0.1); nominalJoystick(false, false, false);
+    EXPECT_EQ(nominal_commands[arm].position, (std::vector<double>{1,2,3,4}));
+    seedJoints(0.2); nominalJoystick(true);
+    for (size_t i = 0; i < 4; ++i) {EXPECT_NEAR(nominal_commands[arm].position[i], 0.2 + 0.1 * i, 1e-12);}
+    EXPECT_NEAR(nominal_commands[arm].velocity[0], 0.3, 1e-7);
+    EXPECT_GT(arm == 0 ? left_gripper_command : right_gripper_command, 0);
+    EXPECT_DOUBLE_EQ(arm == 0 ? right_gripper_command : left_gripper_command, 0);
+    // The same joystick input still refreshes all positions on the next tick.
+    seedJoints(0.25); nominalTick(true);
+    for (size_t i = 0; i < 4; ++i) {EXPECT_NEAR(nominal_commands[arm].position[i], 0.25 + 0.1 * i, 1e-12);}
+    EXPECT_NEAR(nominal_commands[arm].velocity[0], 0.3, 1e-7);
+    seedJoints(0.3); nominalJoystick(false);
+    const auto held = nominal_commands[arm].position;
+    for (size_t i = 0; i < 4; ++i) {EXPECT_NEAR(held[i], 0.3 + 0.1 * i, 1e-12);}
+    EXPECT_EQ(nominal_commands[arm].velocity, (std::vector<double>{0,0,0,0}));
+    seedJoints(0.7); nominalJoystick(false, false, false);
+    EXPECT_EQ(nominal_commands[arm].position, held);
+    nominalJoystick(true); nominalJoystick(true, true);
+    EXPECT_EQ(nominal_commands[arm].velocity, (std::vector<double>{0,0,0,0}));
+    EXPECT_DOUBLE_EQ(arm == 0 ? left_gripper_command : right_gripper_command, 0);
+    nominalJoystick(true, true, false);  // Repeated timeout is silent.
+    const auto stopped = nominal_messages;
+    nominalToggle(arm); nominalToggle(arm); drainCallbacks();
+    EXPECT_EQ(nominal_messages[arm], stopped[arm] + 1);
+    EXPECT_EQ(nominal_messages[1 - arm], stopped[1 - arm]);
+    EXPECT_EQ(nominal_commands[arm].position, (std::vector<double>{1,2,3,4}));
+    nominalToggle(arm);
+  }
+  EXPECT_EQ(arms["alpha_left_forward_velocity_controller"], "inactive");
   EXPECT_EQ(arms["alpha_right_forward_velocity_controller"], "inactive");
+}
+
+TEST_F(TaskPriorityTeleopTest, InterleavedFeedbackKeepsEachArmUsableWithoutRefreshingStaleMeasurements)
+{
+  enter(); subscribeGrippers();
+  sensor_msgs::msg::JointState vehicle;
+  vehicle.name = {"cirtesub/Thruster_up_front"};
+  vehicle.position = {std::numeric_limits<double>::quiet_NaN()};
+  for (size_t arm = 0; arm < 2; ++arm) {
+    SCOPED_TRACE(arm);
+    nominalToggle(arm);
+    const auto measured = armJointSample(arm, 0.2);
+    publishJointSample(measured);
+    publishJointSample(armJointSample(1 - arm, 0.8));
+    publishJointSample(vehicle);  // Actual failure: the last sample has no arm joints.
+    nominalJoystick(true);
+    EXPECT_EQ(nominal_commands[arm].position, measured.position);
+    EXPECT_NEAR(nominal_commands[arm].velocity[0], 0.3, 1e-7);
+    EXPECT_GT(arm == 0 ? left_gripper_command : right_gripper_command, 0);
+
+    // Relevant bad feedback must stop this arm rather than reuse an older sample.
+    auto invalid = measured;
+    invalid.position.pop_back();
+    publishJointSample(invalid);
+    nominalTick(true);
+    EXPECT_EQ(nominal_commands[arm].position, measured.position);
+    EXPECT_EQ(nominal_commands[arm].velocity, (std::vector<double>{0,0,0,0}));
+    EXPECT_DOUBLE_EQ(arm == 0 ? left_gripper_command : right_gripper_command, 0);
+    nominalTick();
+
+    const auto recovered = armJointSample(arm, 0.4);
+    publishJointSample(recovered);
+    nominalJoystick(true);
+    EXPECT_EQ(nominal_commands[arm].position, recovered.position);
+    invalidateNominalInput(NominalFault::StaleJoints);
+    publishJointSample(armJointSample(1 - arm, 0.9));
+    publishJointSample(vehicle);
+    nominalTick(true);
+    EXPECT_EQ(nominal_commands[arm].position, recovered.position);
+    EXPECT_EQ(nominal_commands[arm].velocity, (std::vector<double>{0,0,0,0}));
+    EXPECT_DOUBLE_EQ(arm == 0 ? left_gripper_command : right_gripper_command, 0);
+    nominalTick();
+    nominalToggle(arm);
+  }
+}
+
+TEST_F(TaskPriorityTeleopTest, NominalMappedAxesPublishOnlyOnTimerAndIgnoreDeadzoneNoise)
+{
+  enter();
+  EXPECT_DOUBLE_EQ(teleop->get_parameter("rate").as_double(), 20.0);
+  for (size_t arm = 0; arm < 2; ++arm) {
+    SCOPED_TRACE(arm);
+    nominalToggle(arm); drainCallbacks();
+    ASSERT_EQ(nominal_commands[arm].velocity.size(), 4U);
+    for (size_t joint = 0; joint < 4; ++joint) {
+      SCOPED_TRACE(joint);
+      seedJoints(0.2);
+      setNominalJoystick(false);
+      setNominalAxis(joint, 0.01F);
+      nominalTick();
+      setNominalAxis(joint, 0.4F);
+      const auto before = nominal_messages;
+      repeatJoy(100);
+      EXPECT_EQ(nominal_messages, before);
+      nominalTick(true);
+      for (size_t i = 0; i < 4; ++i) {
+        // Default left D and right E scales invert the velocity.
+        const double sign = (arm == 0 && joint == 2) || (arm == 1 && joint == 3) ? -1.0 : 1.0;
+        EXPECT_NEAR(nominal_commands[arm].velocity[i], i == joint ? sign * 0.4 : 0.0, 1e-7);
+      }
+      nominalJoystick(false);
+      nominalTick();
+    }
+    nominalToggle(arm);
+  }
+}
+
+TEST_F(TaskPriorityTeleopTest, InvalidNominalInputsStopOnceAndPreserveAValidPositionReference)
+{
+  enter(); subscribeGrippers();
+  for (size_t arm = 0; arm < 2; ++arm) {
+    SCOPED_TRACE(arm);
+    nominalToggle(arm);
+    for (const auto fault : {NominalFault::MissingJoints, NominalFault::StaleJoints,
+      NominalFault::StaleJointStamp, NominalFault::FutureJointStamp, NominalFault::MissingJointName,
+      NominalFault::DuplicateJointName, NominalFault::TruncatedJointPositions,
+      NominalFault::NonfiniteJointPosition, NominalFault::MissingAxis,
+      NominalFault::NonfiniteAxis, NominalFault::StaleJoy}) {
+      SCOPED_TRACE(static_cast<int>(fault));
+      seedJoints(0.2); nominalJoystick(true);
+      auto expected = nominal_commands[arm].position;
+      ASSERT_EQ(expected.size(), 4U);
+      seedJoints(0.4);
+      if (fault == NominalFault::MissingAxis || fault == NominalFault::NonfiniteAxis ||
+        fault == NominalFault::StaleJoy) {
+        for (size_t i = 0; i < 4; ++i) {expected[i] = 0.4 + 0.1 * i;}
+      }
+      invalidateNominalInput(fault);
+      nominalTick(true);
+      EXPECT_EQ(nominal_commands[arm].position, expected);
+      EXPECT_EQ(nominal_commands[arm].velocity, (std::vector<double>{0,0,0,0}));
+      EXPECT_DOUBLE_EQ(left_gripper_command, 0);
+      EXPECT_DOUBLE_EQ(right_gripper_command, 0);
+      nominalTick();
+    }
+    nominalToggle(arm);
+  }
 }
 
 TEST_F(TaskPriorityTeleopTest, NominalActivationRequiresTargetConfirmation)
@@ -509,34 +744,95 @@ TEST_F(TaskPriorityTeleopTest, NominalActivationRequiresTargetConfirmation)
   enter();
   drainCallbacks();
   confirm_nominal_target = false;
+  const auto before = nominal_messages;
   nominalToggle(0);
   EXPECT_FALSE(poses["left_arm_nominal"]);
   EXPECT_EQ(selectedNominal(), -1);
+  EXPECT_EQ(nominal_messages[0], before[0] + 1);
+  EXPECT_EQ(nominal_messages[1], before[1]);
+  nominalTick();
+}
+
+TEST_F(TaskPriorityTeleopTest, FailedNominalEnableDoesNotRepeatThePreset)
+{
+  enter();
+  fail_pose = true;
+  const auto before = nominal_messages;
+  nominalToggle(0); drainCallbacks();
+  EXPECT_FALSE(poses["left_arm_nominal"]);
+  EXPECT_EQ(selectedNominal(), -1);
+  EXPECT_EQ(nominal_messages[0], before[0] + 1);
+  EXPECT_EQ(nominal_messages[1], before[1]);
+  nominalTick();
 }
 
 TEST_F(TaskPriorityTeleopTest, LostJointsStopNominalAndSelectingPoseStopsJointFeedforward)
 {
   enter(); nominalToggle(0); subscribeGrippers();
   seedJoints(); nominalJoystick(true);
+  const auto last_valid = nominal_commands[0].position;
   loseJointMeasurements(); nominalJoystick(true);
+  EXPECT_EQ(nominal_commands[0].position, last_valid);
   EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0,0,0,0}));
   EXPECT_DOUBLE_EQ(left_gripper_command, 0);
+  nominalTick();
   seedJoints(); nominalJoystick(true);
+  seedJoints(0.5);
+  const auto before = nominal_messages;
   seedPoseTransforms(); select(1); drainCallbacks();
   EXPECT_EQ(selectedNominal(), -1);
   EXPECT_EQ(selected(), "right_pose");
   EXPECT_TRUE(poses["left_arm_nominal"]);
+  EXPECT_EQ(nominal_messages[0], before[0] + 1);
+  EXPECT_EQ(nominal_messages[1], before[1]);
+  for (size_t i = 0; i < 4; ++i) {EXPECT_NEAR(nominal_commands[0].position[i], 0.5 + 0.1 * i, 1e-12);}
   EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0,0,0,0}));
+  nominalTick();
+}
+
+TEST_F(TaskPriorityTeleopTest, NominalSwitchDisableAndModeExitEachStopOnlyTheMovingArm)
+{
+  enter(); nominalToggle(0);
+  seedJoints(); nominalJoystick(true);
+  seedJoints(0.5);
+  const auto before = nominal_messages;
+  nominalToggle(1); drainCallbacks();
+  EXPECT_EQ(nominal_messages[0], before[0] + 1);  // Stop previous arm once.
+  EXPECT_EQ(nominal_messages[1], before[1] + 1);  // New preset once.
+  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0,0,0,0}));
+  for (size_t i = 0; i < 4; ++i) {EXPECT_NEAR(nominal_commands[0].position[i], 0.5 + 0.1 * i, 1e-12);}
+  EXPECT_EQ(nominal_commands[1].position, (std::vector<double>{1,2,3,4}));
+  seedJoints(); nominalJoystick(true);
+  const auto moving = nominal_messages;
+  nominalToggle(1); drainCallbacks();
+  EXPECT_EQ(nominal_messages[0], moving[0]);
+  EXPECT_EQ(nominal_messages[1], moving[1] + 1);
+  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0,0,0,0}));
+  nominalTick();
+  nominalToggle(1);
+  seedJoints(); nominalJoystick(true);
+  const auto exiting = nominal_messages;
+  auv(); drainCallbacks();
+  EXPECT_FALSE(active());
+  EXPECT_EQ(nominal_messages[0], exiting[0]);
+  EXPECT_EQ(nominal_messages[1], exiting[1] + 1);
+  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0,0,0,0}));
+  nominalTick();
 }
 
 TEST_F(TaskPriorityTeleopTest, FailedNominalGripperSelectionPreservesPreviousPose)
 {
   enter(); seedPoseTransforms(); select(0);
   fail_right_gripper_switch = true;
+  const auto before = nominal_messages;
   nominalToggle(1);
   EXPECT_EQ(selected(), "left_pose");
   EXPECT_EQ(selectedNominal(), -1);
   EXPECT_EQ(arms["alpha_left_gripper_velocity_controller"], "active");
+  drainCallbacks();
+  EXPECT_EQ(nominal_messages[0], before[0]);
+  EXPECT_EQ(nominal_messages[1], before[1] + 1);
+  nominalTick();
 }
 
 TEST_F(TaskPriorityTeleopTest, DisableDoesNotSelectAnotherEnabledTask)

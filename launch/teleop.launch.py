@@ -22,6 +22,8 @@ def config_for_namespace(package_share, robot_namespace, teleop_profile):
     namespace = robot_namespace.lower()
     if "bluerov" in namespace:
         config_name = "teleop_params_bluerov.yaml"
+    elif "girona500" in namespace:
+        config_name = "teleop_params_girona500_sim.yaml"
     else:
         profile = teleop_profile.lower() or "sim"
         if profile not in ("sim", "real"):

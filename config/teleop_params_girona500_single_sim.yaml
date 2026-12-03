@@ -91,9 +91,9 @@ sura_teleop:
 
     arms:
       left:
-        # D-pad left/up/right chooses a pair. The two left-stick axes drive it.
-        joints_per_group: 2
-        joint_axes: [0, 1, 0, 1, 0, 1]
+        # Left X/Y, right X/Y, then LB + right X/Y.
+        joint_axes: [0, 1, 3, 4, 3, 4]
+        joint_modifiers: [none, none, none, none, lb, lb]
         joint_scales: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
         gripper_scale: 1.0
         gripper_in_trajectory: true

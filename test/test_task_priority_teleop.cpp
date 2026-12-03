@@ -586,16 +586,12 @@ TEST_F(SingleBravoTeleopTest, TaskPriorityUsesOnlyTheLeftArmAndBase)
   ASSERT_TRUE(active());
   EXPECT_EQ(configure_calls, 1);
   EXPECT_EQ(arms.at("task_priority_controller"), "active");
-  ASSERT_EQ(arms.size(), 6U);
+  ASSERT_EQ(arms.size(), 7U);
   for (const auto & [name, state] : arms) {
     if (name != "task_priority_controller") {EXPECT_EQ(state, "inactive") << name;}
   }
   expectSelectableTasksDisabled();
 
-  joy = idleJoy();
-  joy.buttons[5] = joy.buttons[2] = 1;  // RB + X
-  sendJoy(joy);
-  EXPECT_TRUE(active());
   seedPoseTransforms();
   const int initial_calls = pose_calls;
   hat(-1, 0);
@@ -617,16 +613,32 @@ TEST_F(SingleBravoTeleopTest, TaskPriorityUsesOnlyTheLeftArmAndBase)
   seedJoints();
   joy = idleJoy();
   joy.axes[0] = 1.0F;
-  joy.axes[7] = 1.0F;  // Unmodified D-pad up selects joints 3–4.
+  joy.axes[1] = -1.0F;
+  joy.axes[3] = -1.0F;
+  joy.axes[4] = 1.0F;
+  const int calls_before_motion = pose_calls;
   sendJoy(joy);
   nominalTick(true);
   EXPECT_EQ(nominal_commands[0].name.size(), 6U);
-  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0, 0, 0.3, 0, 0, 0}));
-  exit();
+  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0.3, -0.3, -0.3, 0.3, 0, 0}));
+  joy.buttons[4] = 1;  // LB moves the right stick to joints 5–6.
+  sendJoy(joy);
+  nominalTick(true);
+  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0.3, -0.3, 0, 0, -0.3, 0.3}));
+  EXPECT_EQ(pose_calls, calls_before_motion);
+  EXPECT_TRUE(poses.at("left_pose"));
+  joy = idleJoy();
+  joy.buttons[5] = joy.buttons[2] = 1;  // RB + X exits TP and selects Cartesian mode.
+  sendJoy(joy);
+  EXPECT_FALSE(active());
   EXPECT_EQ(vehicle, original_vehicle);
+  joy.buttons[2] = 0;
+  joy.axes[6] = 1.0F;  // RB + D-pad left activates the Cartesian controller.
+  sendJoy(joy);
+  EXPECT_EQ(arms.at("bravo_cartesian_velocity_controller"), "active");
 }
 
-TEST_F(SingleBravoTeleopTest, JointPairsAndTrajectoryUseTheBravoGripper)
+TEST_F(SingleBravoTeleopTest, JointSticksAndTrajectoryUseTheBravoGripper)
 {
   subscribeManualCommands();
   auto joy = idleJoy();
@@ -643,10 +655,22 @@ TEST_F(SingleBravoTeleopTest, JointPairsAndTrajectoryUseTheBravoGripper)
   manualTick();
   EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, 0, 0, 0, 0}));
   EXPECT_DOUBLE_EQ(left_gripper_command, 1.0);
-  joy.axes[6] = -1.0F;  // Unmodified D-pad right selects joints 5–6.
+  joy.axes[3] = -1.0F;
+  joy.axes[4] = 1.0F;
+  joy.axes[6] = -1.0F;  // Unmodified D-pad right has no effect on the mapping.
   sendJoy(joy);
   manualTick();
-  EXPECT_EQ(joint_command, (std::vector<double>{0, 0, 0, 0, 0.3, -0.3}));
+  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, -0.3, 0.3, 0, 0}));
+  joy.axes.resize(6);  // Motion does not require the hat axes.
+  joy.buttons[4] = 1;
+  sendJoy(joy);
+  manualTick();
+  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, 0, 0, -0.3, 0.3}));
+  EXPECT_DOUBLE_EQ(left_gripper_command, 1.0);
+  joy.buttons[4] = 0;
+  sendJoy(joy);
+  manualTick();
+  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, -0.3, 0.3, 0, 0}));
 
   joy = idleJoy();
   joy.buttons[5] = joy.buttons[0] = 1;  // RB + A selects trajectory.
@@ -669,7 +693,7 @@ class DualBravoTeleopTest : public TaskPriorityTeleopTest
   std::string profile() const override {return "teleop_params_girona500_sim.yaml";}
 };
 
-TEST_F(DualBravoTeleopTest, TaskPrioritySelectsTheRightBravoGripper)
+TEST_F(DualBravoTeleopTest, TaskPrioritySelectsTheRightBravoGripperAndNominalJointMapping)
 {
   enter();
   ASSERT_TRUE(active());
@@ -678,6 +702,19 @@ TEST_F(DualBravoTeleopTest, TaskPrioritySelectsTheRightBravoGripper)
   EXPECT_EQ(selected(), "right_pose");
   EXPECT_EQ(arms.at("bravo_right_gripper_velocity_controller"), "active");
   EXPECT_EQ(arms.at("bravo_left_gripper_velocity_controller"), "inactive");
+  auto joy = idleJoy();
+  joy.buttons[1] = 1;  // B selects the right nominal.
+  sendJoy(joy);
+  ASSERT_EQ(selectedNominal(), 1);
+  seedJoints();
+  joy = idleJoy();
+  joy.axes[3] = 1.0F;
+  joy.axes[4] = -1.0F;
+  joy.buttons[4] = 1;
+  sendJoy(joy);
+  nominalTick(true);
+  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0, 0, 0, 0, 0.3, -0.3}));
+  EXPECT_TRUE(poses.at("right_pose"));
 }
 
 TEST_F(TaskPriorityTeleopTest, ConfiguresAndActivatesChainThenRestoresVehicle)

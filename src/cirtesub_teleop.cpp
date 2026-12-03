@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -455,6 +456,8 @@ private:
     std::string cartesian_frame;
     std::vector<int64_t> joint_axes;
     std::vector<double> joint_scales;
+    std::vector<std::string> joint_modifiers;
+    std::unordered_set<int64_t> lb_joint_axes;
     size_t joints_per_group;
     double gripper_scale;
     bool gripper_in_trajectory;
@@ -498,16 +501,31 @@ private:
     arm.joint_axes = declare_parameter<std::vector<int64_t>>(prefix + "joint_axes",
       {alpha_axis_b_axis_, alpha_axis_c_axis_, alpha_axis_d_axis_, alpha_axis_e_axis_});
     arm.joint_scales = declare_parameter<std::vector<double>>(prefix + "joint_scales", legacy_joint_scales);
+    arm.joint_modifiers = declare_parameter<std::vector<std::string>>(
+      prefix + "joint_modifiers", std::vector<std::string>{});
     const auto joints_per_group = declare_parameter<int64_t>(
       prefix + "joints_per_group", arm.joint_axes.size());
-    if (arm.joint_axes.size() != arm.joint_scales.size() || joints_per_group <= 0 ||
-      joints_per_group > static_cast<int64_t>(arm.joint_axes.size()) ||
-      (arm.joint_axes.size() - 1) / joints_per_group >= 3 ||
+    if (arm.joint_axes.empty() || arm.joint_axes.size() != arm.joint_scales.size() ||
       std::any_of(arm.joint_axes.begin(), arm.joint_axes.end(),
         [](int64_t axis) {return axis < 0 || axis > std::numeric_limits<int>::max();}) ||
       !std::all_of(arm.joint_scales.begin(), arm.joint_scales.end(),
         [](double scale) {return std::isfinite(scale);})) {
-      throw std::invalid_argument(prefix + "joint mapping requires an axis and finite scale per joint, in up to three groups");
+      throw std::invalid_argument(prefix + "joint mapping requires an axis and finite scale per joint");
+    }
+    if (arm.joint_modifiers.empty()) {
+      if (joints_per_group <= 0 || joints_per_group > static_cast<int64_t>(arm.joint_axes.size()) ||
+        (arm.joint_axes.size() - 1) / joints_per_group >= 3) {
+        throw std::invalid_argument(prefix + "joints_per_group must split the joint mapping into up to three groups");
+      }
+    } else {
+      if (arm.joint_modifiers.size() != arm.joint_axes.size() ||
+        std::any_of(arm.joint_modifiers.begin(), arm.joint_modifiers.end(),
+          [](const std::string & modifier) {return modifier != "none" && modifier != "lb";})) {
+        throw std::invalid_argument(prefix + "joint_modifiers requires one 'none' or 'lb' per joint");
+      }
+      for (size_t i = 0; i < arm.joint_axes.size(); ++i) {
+        if (arm.joint_modifiers[i] == "lb") {arm.lb_joint_axes.insert(arm.joint_axes[i]);}
+      }
     }
     arm.joints_per_group = static_cast<size_t>(joints_per_group);
     arm.gripper_scale = declare_parameter<double>(prefix + "gripper_scale",
@@ -792,17 +810,24 @@ private:
     }
   }
 
-  std::vector<double> jointVelocities(const ArmControl & arm, const std::vector<float> & axes) const
+  std::vector<double> jointVelocities(const ArmControl & arm, const JoyMsg & joy) const
   {
     std::vector<double> velocity(arm.joint_axes.size(), 0.0);
-    const size_t first = joint_group_ * arm.joints_per_group;
-    const size_t end = std::min(first + arm.joints_per_group, velocity.size());
+    const bool grouped = arm.joint_modifiers.empty();
+    const size_t first = grouped ? joint_group_ * arm.joints_per_group : 0;
+    const size_t end = grouped ? std::min(first + arm.joints_per_group, velocity.size()) : velocity.size();
+    const bool lb = isValidButtonIndex(joy.buttons, lb_button_) && joy.buttons[lb_button_] != 0;
     for (size_t i = first; i < end; ++i) {
       const auto axis = static_cast<int>(arm.joint_axes[i]);
-      if (!isValidAxisIndex(axes, axis) || !std::isfinite(axes[static_cast<size_t>(axis)])) {
+      // LB replaces the unmodified binding only on axes with an LB binding.
+      const bool use_lb_binding = lb && arm.lb_joint_axes.count(axis) != 0;
+      if (!grouped && (arm.joint_modifiers[i] == "lb") != use_lb_binding) {
+        continue;
+      }
+      if (!isValidAxisIndex(joy.axes, axis) || !std::isfinite(joy.axes[static_cast<size_t>(axis)])) {
         return {};
       }
-      velocity[i] = readAxis(axes, axis) * arm.joint_scales[i];
+      velocity[i] = readAxis(joy.axes, axis) * arm.joint_scales[i];
     }
     return velocity;
   }
@@ -842,7 +867,7 @@ private:
     const bool fresh = joystickIsFresh();
     if (arm_controller_mode_ == ArmControllerMode::Joint && arm->joint_publisher) {
       Float64MultiArrayMsg command;
-      if (fresh) {command.data = jointVelocities(*arm, last_joy_msg_->axes);}
+      if (fresh) {command.data = jointVelocities(*arm, *last_joy_msg_);}
       if (command.data.empty()) {command.data.resize(arm->joint_axes.size(), 0.0);}
       arm->joint_publisher->publish(command);
     }
@@ -1427,7 +1452,7 @@ private:
         task.id.c_str(), task_joint_state_sub_->get_topic_name());
       stopTaskNominals(); publishTaskGripperCommands(0.0); return;
     }
-    const auto velocity = jointVelocities(arms_.at(static_cast<size_t>(task_selected_nominal_)), last_joy_msg_->axes);
+    const auto velocity = jointVelocities(arms_.at(static_cast<size_t>(task_selected_nominal_)), *last_joy_msg_);
     if (velocity.empty()) {
       stopTaskNominals(); publishTaskGripperCommands(0.0); return;
     }
@@ -2374,7 +2399,7 @@ private:
     } else if (!task_session_active_ && arm_controller_mode_ == ArmControllerMode::Joint) {
       arm = armControl(arm_selection_);
     }
-    if (!arm || (horizontal == 0 && vertical <= 0)) {return;}
+    if (!arm || !arm->joint_modifiers.empty() || (horizontal == 0 && vertical <= 0)) {return;}
     const size_t group = horizontal > 0 ? 0 : (horizontal < 0 ? 2 : 1);
     if (group * arm->joints_per_group < arm->joint_axes.size()) {joint_group_ = group;}
   }

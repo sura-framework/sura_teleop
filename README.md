@@ -6,23 +6,31 @@ Run `ros2 launch sura_teleop teleop.launch.py robot_namespace:=girona500` for tw
 Bravo arms. Add `description_profile:=single_bravo` for the UJI single-arm robot.
 
 - Press L3 to enter arm mode. RB + B selects joint mode and RB + D-pad left/right
-  activates the chosen arm. Use D-pad left, up, or right by itself to select
-  joints 1–2, 3–4, or 5–6, respectively. The left stick controls the selected pair.
+  activates the chosen arm.
 - RB + A selects trajectory mode. Select the arm with RB + D-pad and send
   trajectories through its joint trajectory controller. LT/RT drive the selected
   Bravo gripper in joint and trajectory modes.
 - RB + Y toggles task priority. Use RB/LB + D-pad left/right/down to select or
   disable the corresponding arm or base pose. X and B toggle the left and right
-  nominal tasks. In a nominal task, use the same D-pad joint pairs and left stick
-  as in joint mode. LT/RT drive the selected arm's gripper.
+  nominal tasks. LT/RT drive the selected arm's gripper.
 - The single-arm profile uses the left-arm controls and keeps the base controls.
-  RB + X leaves the current mode in place on both Bravo profiles.
+- RB + X selects Cartesian mode. RB + D-pad left/right activates the chosen arm.
+
+In joint mode and with a TP nominal task selected, left stick X/Y drives joints
+1–2 and right stick X/Y drives joints 3–4. Hold LB to switch right stick X/Y to
+joints 5–6. Joints 3–4 receive zero velocity while LB is held, and the left stick
+continues to drive joints 1–2. LB + right stick commands roll/pitch in AUV mode
+and when a TP pose is selected. LB + D-pad still disables TP pose tasks.
 
 The `arms.left` and `arms.right` parameters define the controllers and topics
 for each arm. Set `arms.right.enabled` to false for a single arm. The
 `joint_axes` and `joint_scales` arrays follow the forward velocity controller's
-joint order. Their length sets the number of manual joints. By default all joints
-use one group. `joints_per_group` splits that order into up to three D-pad groups.
+joint order, which the TP nominal task's `joint_names` must match. Their length
+sets the number of manual joints. A non-empty `joint_modifiers` array supplies
+one `none` or `lb` per joint. Holding LB gives `lb` bindings priority over
+`none` bindings on the same axis. With `joint_modifiers` omitted or empty,
+all joints use one group by default. `joints_per_group` splits that order into
+up to three D-pad groups.
 `gripper_scale` multiplies RT minus LT. Set the Cartesian controller's `name` to
 an empty string when the arm has no Cartesian velocity controller. Parameters
 without generic overrides use the corresponding CIRTESUB Alpha defaults and
@@ -57,10 +65,11 @@ el mando queda sin destino hasta otra selección con RB + cruceta. Pulsar RB y L
 simultáneamente no realiza ninguna de estas acciones. Cambiar de tarea envía cero
 a la anterior, que conserva su objetivo.
 
-Sin LB se envían XYZ y yaw con el mapeo AUV configurado; con LB se envían roll y
-pitch. El pitch está invertido para las tareas izquierda y derecha; la base
-conserva su signo. Las velocidades de task priority se multiplican por
-`feedforward_linear_gain` y `feedforward_angular_gain`, ambos `0.2` por defecto
+Con una tarea de pose seleccionada, sin LB se envían XYZ y yaw con el mapeo AUV
+configurado. Con LB se envían roll y pitch. El pitch está invertido para las
+tareas izquierda y derecha. La base conserva su signo. Las velocidades de task
+priority se multiplican por `feedforward_linear_gain` y
+`feedforward_angular_gain`, ambos `0.2` por defecto
 (20 % de las velocidades del mapeo AUV). Estos parámetros pertenecen a
 `task_priority_controller` y se configuran al iniciar el nodo. Las velocidades
 del modo AUV conservan sus escalas. La referencia por defecto es
@@ -96,13 +105,13 @@ habilitarla y seleccionar su gripper. Sin mover los sticks no se repite el setpo
 Se usa `parameters_service`, o el servicio `get_parameters` del nodo del controlador
 deducido del manager Alpha.
 
-Los ejes B–E usan el mismo mapeo y las mismas escalas que el modo joint manual.
-Si se mueve cualquier eje, el teleop envía las cuatro posiciones actuales y las
+Las articulaciones usan el mismo mapeo y las mismas escalas que el modo joint manual.
+Si se mueve cualquier eje, el teleop envía las posiciones actuales y las
 velocidades en un `sensor_msgs/JointState` al tópico `<nominal>/joint_command`.
 Durante el movimiento se publica una vez por ciclo del temporizador (`rate`,
 20 Hz por defecto), incluso con el stick fijo; recibir más mensajes del joystick
 no aumenta esa frecuencia. Al soltar todos los ejes se envía una única orden con
-las cuatro posiciones alcanzadas y velocidades cero. Después se conserva ese
+las posiciones alcanzadas y velocidades cero. Después se conserva ese
 objetivo sin publicar más setpoints hasta volver a mover los ejes o reactivar la
 tarea. Las paradas por cambio de tarea o modo son inmediatas y no se repiten en
 reposo; tampoco se envían setpoints a las otras nominales en reposo.

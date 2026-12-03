@@ -18,12 +18,16 @@ def namespaced_config(config_file, robot_namespace):
     return output_file
 
 
-def config_for_namespace(package_share, robot_namespace, teleop_profile):
+def config_for_namespace(package_share, robot_namespace, teleop_profile, description_profile=""):
     namespace = robot_namespace.lower()
     if "bluerov" in namespace:
         config_name = "teleop_params_bluerov.yaml"
     elif "girona500" in namespace:
-        config_name = "teleop_params_girona500_sim.yaml"
+        config_name = (
+            "teleop_params_girona500_single_sim.yaml"
+            if description_profile == "single_bravo"
+            else "teleop_params_girona500_sim.yaml"
+        )
     else:
         profile = teleop_profile.lower() or "sim"
         if profile not in ("sim", "real"):
@@ -37,9 +41,10 @@ def config_for_namespace(package_share, robot_namespace, teleop_profile):
 def launch_setup(context, *args, **kwargs):
     robot_namespace = LaunchConfiguration("robot_namespace").perform(context).strip("/")
     teleop_profile = LaunchConfiguration("teleop").perform(context).strip()
+    description_profile = LaunchConfiguration("description_profile").perform(context).strip()
     package_share = get_package_share_directory("sura_teleop")
     params_file = namespaced_config(
-        config_for_namespace(package_share, robot_namespace, teleop_profile),
+        config_for_namespace(package_share, robot_namespace, teleop_profile, description_profile),
         robot_namespace,
     )
 
@@ -74,5 +79,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("robot_namespace", default_value="sura"),
         DeclareLaunchArgument("teleop", default_value="sim"),
+        DeclareLaunchArgument(
+            "description_profile",
+            default_value="",
+            description="Use single_bravo for the Girona500 UJI single-arm profile.",
+        ),
         OpaqueFunction(function=launch_setup),
     ])

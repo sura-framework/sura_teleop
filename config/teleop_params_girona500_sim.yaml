@@ -1,23 +1,38 @@
-# Girona500 simulation: BlueROV joystick layout and initial gains (vehicle only;
-# the Bravo arms have no joystick mapping yet).
+# Girona500 simulation with dual Bravo arms.
 sura_teleop:
   ros__parameters:
     rate: 20.0
     joy_topic: /joy
     controller_switch_service: /sura/controller/controller_manager/switch_controller
     controller_list_service: /sura/controller/controller_manager/list_controllers
-    alpha_controller_switch_service: /sura/alpha/controller/controller_manager/switch_controller
-    alpha_controller_list_service: /sura/alpha/controller/controller_manager/list_controllers
+    arm_controller_switch_service: /sura/bravo/controller/controller_manager/switch_controller
+    arm_controller_list_service: /sura/bravo/controller/controller_manager/list_controllers
+    arm_forward_command_rate: 10.0
+
+    task_priority_controller:
+      name: task_priority_controller
+      task_topic_prefix: /sura/bravo/controller/task_priority/tasks
+      set_task_enabled_service: /set_task_enabled
+      world_frame: world_ned
+      command_frame: girona500/base_link
+      task_ids: [left_pose, right_pose, base_pose]
+      stabilize_task_id: stabilize
+      nominal_task_ids: [left_arm_nominal, right_arm_nominal]
+      joint_states_topic: /sura/bravo/joint_states
+      frame_ids: [girona500/bravo_left/tool, girona500/bravo_right/tool, girona500/base_link]
+      joy_timeout: 0.5
+      feedforward_linear_gain: 0.2
+      feedforward_angular_gain: 0.2
 
     body_force_controller:
       name: body_force
       command_topic: /sura/controller/body_force/command
-      feedforward_gain_x: 35.0
-      feedforward_gain_y: 35.0
+      feedforward_gain_x: 50.0
+      feedforward_gain_y: 50.0
       feedforward_gain_z: 60.0
       feedforward_gain_roll: 10.0
       feedforward_gain_pitch: 10.0
-      feedforward_gain_yaw: 2.0
+      feedforward_gain_yaw: 15.0
 
     body_velocity_controller:
       name: body_velocity
@@ -32,24 +47,24 @@ sura_teleop:
       feedforward_topic: /sura/controller/stabilize/feedforward
       enable_roll_pitch_service: /sura/controller/stabilize/enable_roll_pitch
       disable_roll_pitch_service: /sura/controller/stabilize/disable_roll_pitch
-      feedforward_gain_x: 35.0
-      feedforward_gain_y: 35.0
+      feedforward_gain_x: 50.0
+      feedforward_gain_y: 50.0
       feedforward_gain_z: 60.0
       feedforward_gain_roll: 10.0
       feedforward_gain_pitch: 10.0
-      feedforward_gain_yaw: 2.0
+      feedforward_gain_yaw: 15.0
 
     depth_hold_controller:
       name: depth_hold
       feedforward_topic: /sura/controller/depth_hold/feedforward
       enable_roll_pitch_service: /sura/controller/depth_hold/enable_roll_pitch
       disable_roll_pitch_service: /sura/controller/depth_hold/disable_roll_pitch
-      feedforward_gain_x: 35.0
-      feedforward_gain_y: 35.0
+      feedforward_gain_x: 50.0
+      feedforward_gain_y: 50.0
       feedforward_gain_z: 60.0
       feedforward_gain_roll: 10.0
       feedforward_gain_pitch: 10.0
-      feedforward_gain_yaw: 2.0
+      feedforward_gain_yaw: 15.0
 
     buttons:
       a: 0
@@ -73,21 +88,54 @@ sura_teleop:
       lt: 2
       rt: 5
 
-    alpha_left_forward_velocity_controller:
-      name: alpha_left_forward_velocity_controller
-      command_topic: /sura/alpha/controller/alpha_left_forward_velocity_controller/commands
+    arms:
+      left:
+        # D-pad left/up/right chooses a pair. The two left-stick axes drive it.
+        joints_per_group: 2
+        joint_axes: [0, 1, 0, 1, 0, 1]
+        joint_scales: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+        gripper_scale: 1.0
+        gripper_in_trajectory: true
+        forward_velocity_controller:
+          name: bravo_left_forward_velocity_controller
+          command_topic: /sura/bravo/controller/bravo_left_forward_velocity_controller/commands
+        forward_position_controller:
+          name: bravo_left_forward_position_controller
+        gripper_velocity_controller:
+          name: bravo_left_gripper_velocity_controller
+          command_topic: /sura/bravo/controller/bravo_left_gripper_velocity_controller/commands
+        gripper_position_controller:
+          name: bravo_left_gripper_position_controller
+        joint_trajectory_controller:
+          name: bravo_left_joint_trajectory_controller
+        cartesian_velocity_controller:
+          name: bravo_left_cartesian_velocity_controller
+          command_topic: /sura/bravo/controller/bravo_left_cartesian_velocity_controller/twist
+          frame_id: girona500/bravo_left/base_link
 
-    alpha_right_forward_velocity_controller:
-      name: alpha_right_forward_velocity_controller
-      command_topic: /sura/alpha/controller/alpha_right_forward_velocity_controller/commands
-
-    alpha_left_joint_trajectory_controller:
-      name: alpha_left_joint_trajectory_controller
-
-    alpha_right_joint_trajectory_controller:
-      name: alpha_right_joint_trajectory_controller
-
-    alpha_forward_command_rate: 10.0
+      right:
+        # D-pad left/up/right chooses a pair. The two left-stick axes drive it.
+        joints_per_group: 2
+        joint_axes: [0, 1, 0, 1, 0, 1]
+        joint_scales: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+        gripper_scale: 1.0
+        gripper_in_trajectory: true
+        forward_velocity_controller:
+          name: bravo_right_forward_velocity_controller
+          command_topic: /sura/bravo/controller/bravo_right_forward_velocity_controller/commands
+        forward_position_controller:
+          name: bravo_right_forward_position_controller
+        gripper_velocity_controller:
+          name: bravo_right_gripper_velocity_controller
+          command_topic: /sura/bravo/controller/bravo_right_gripper_velocity_controller/commands
+        gripper_position_controller:
+          name: bravo_right_gripper_position_controller
+        joint_trajectory_controller:
+          name: bravo_right_joint_trajectory_controller
+        cartesian_velocity_controller:
+          name: bravo_right_cartesian_velocity_controller
+          command_topic: /sura/bravo/controller/bravo_right_cartesian_velocity_controller/twist
+          frame_id: girona500/bravo_right/base_link
 
     scales:
       surge: 1.0
@@ -96,6 +144,5 @@ sura_teleop:
       yaw: -1.0
       roll: -1.0
       pitch: -1.0
-      alpha_axis_a_velocity: 0.01
 
     deadzone: 0.05

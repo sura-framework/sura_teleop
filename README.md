@@ -1,5 +1,33 @@
 # sura_teleop
 
+## Girona500 Bravo simulation
+
+Run `ros2 launch sura_teleop teleop.launch.py robot_namespace:=girona500` for two
+Bravo arms. Add `description_profile:=single_bravo` for the UJI single-arm robot.
+
+- Press L3 to enter arm mode. RB + B selects joint mode and RB + D-pad left/right
+  activates the chosen arm. Use D-pad left, up, or right by itself to select
+  joints 1–2, 3–4, or 5–6, respectively. The left stick controls the selected pair.
+- RB + A selects trajectory mode. Select the arm with RB + D-pad and send
+  trajectories through its joint trajectory controller. LT/RT drive the selected
+  Bravo gripper in joint and trajectory modes.
+- RB + Y toggles task priority. Use RB/LB + D-pad left/right/down to select or
+  disable the corresponding arm or base pose. X and B toggle the left and right
+  nominal tasks. In a nominal task, use the same D-pad joint pairs and left stick
+  as in joint mode. LT/RT drive the selected arm's gripper.
+- The single-arm profile uses the left-arm controls and keeps the base controls.
+  RB + X leaves the current mode in place on both Bravo profiles.
+
+The `arms.left` and `arms.right` parameters define the controllers and topics
+for each arm. Set `arms.right.enabled` to false for a single arm. The
+`joint_axes` and `joint_scales` arrays follow the forward velocity controller's
+joint order. Their length sets the number of manual joints. By default all joints
+use one group. `joints_per_group` splits that order into up to three D-pad groups.
+`gripper_scale` multiplies RT minus LT. Set the Cartesian controller's `name` to
+an empty string when the arm has no Cartesian velocity controller. Parameters
+without generic overrides use the corresponding CIRTESUB Alpha defaults and
+legacy overrides.
+
 ## Task priority en modo ARM
 
 L3 selecciona ARM y R3 selecciona AUV. En ARM, RB + Y alterna task priority.

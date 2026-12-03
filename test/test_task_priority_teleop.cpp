@@ -1,6 +1,7 @@
 #define SURA_TELEOP_NO_MAIN
 #include "../src/cirtesub_teleop.cpp"
 #include <gtest/gtest.h>
+#include <filesystem>
 #include <thread>
 #include <limits>
 
@@ -43,10 +44,19 @@ protected:
   static void SetUpTestSuite() {rclcpp::init(0, nullptr);}
   static void TearDownTestSuite() {rclcpp::shutdown();}
 
+  virtual std::string profile() const {return "";}
+
   void SetUp() override
   {
     server = std::make_shared<rclcpp::Node>("task_teleop_fake_managers");
     rclcpp::NodeOptions options;
+    const auto config = profile();
+    const std::string arm_namespace = config.empty() ? "alpha" : "bravo";
+    const auto arm_manager = "/task_priority_teleop_test/" + arm_namespace + "/controller_manager";
+    if (!config.empty()) {
+      const auto path = std::filesystem::path(__FILE__).parent_path().parent_path() / "config" / config;
+      options.arguments({"--ros-args", "-r", "__node:=sura_teleop", "--params-file", path.string()});
+    }
     options.parameter_overrides({
       rclcpp::Parameter("joy_topic", "/task_priority_teleop_test/joy"),
       rclcpp::Parameter("controller_switch_service", "/task_priority_teleop_test/vehicle/controller_manager/switch_controller"),
@@ -64,23 +74,27 @@ protected:
       rclcpp::Parameter("depth_hold_controller.feedforward_topic", "/task_priority_teleop_test/depth_hold"),
       rclcpp::Parameter("alpha_left_gripper_velocity_controller.command_topic", "/task_priority_teleop_test/gripper/left"),
       rclcpp::Parameter("alpha_right_gripper_velocity_controller.command_topic", "/task_priority_teleop_test/gripper/right")});
+    if (!config.empty()) {
+      options.append_parameter_override("arm_controller_switch_service", arm_manager + "/switch_controller");
+      options.append_parameter_override("arm_controller_list_service", arm_manager + "/list_controllers");
+    }
     teleop = std::make_shared<CirtesubTeleop>(options);
     teleop->timer_->cancel();
-    teleop->alpha_forward_timer_->cancel();
-    teleop->alpha_cartesian_timer_->cancel();
+    teleop->arm_forward_timer_->cancel();
+    teleop->arm_cartesian_timer_->cancel();
     teleop->task_timer_->cancel();
     vehicle = {{"body_force", "active"}, {"depth_hold", "inactive"},
       {"body_velocity", "inactive"}, {"stabilize", "active"}, {"position_hold", "inactive"}};
-    for (const auto & name : teleop->getAllAlphaControllerNames()) {arms[name] = "inactive";}
+    for (const auto & name : teleop->getAllArmControllerNames()) {arms[name] = "inactive";}
     arms["task_priority_controller"] = "unconfigured";
-    arms["alpha_left_forward_velocity_controller"] = "active";
+    arms[teleop->arms_.front().forward_velocity_controller] = "active";
     original_vehicle = vehicle;
     original_arms = arms;
     for (const auto & task : teleop->task_pose_controls_) {poses[task.id] = true;}
     addManager("/task_priority_teleop_test/vehicle/controller_manager", vehicle, false);
-    addManager("/task_priority_teleop_test/alpha/controller_manager", arms, true);
+    addManager(arm_manager, arms, true);
     services.push_back(server->create_service<Configure>(
-      "/task_priority_teleop_test/alpha/controller_manager/configure_controller",
+      arm_manager + "/configure_controller",
       [this](Configure::Request::SharedPtr request, Configure::Response::SharedPtr response) {
         ++configure_calls;
         arms[request->name] = "inactive";
@@ -94,18 +108,25 @@ protected:
         if (response->success) {poses[request->task_id] = request->enabled;}
       }));
     services.push_back(server->create_service<rcl_interfaces::srv::GetParameters>(
-      "/task_priority_teleop_test/alpha/task_priority_controller/get_parameters",
-      [this](rcl_interfaces::srv::GetParameters::Request::SharedPtr,
+      "/task_priority_teleop_test/" + arm_namespace + "/task_priority_controller/get_parameters",
+      [this](rcl_interfaces::srv::GetParameters::Request::SharedPtr request,
         rcl_interfaces::srv::GetParameters::Response::SharedPtr response) {
-        for (const auto & task : teleop->task_nominal_controls_) {
+        std::vector<std::string> expected;
+        for (size_t i = 0; i < teleop->task_nominal_controls_.size(); ++i) {
+          const auto & task = teleop->task_nominal_controls_[i];
+          expected.push_back("tasks." + task.id + ".joint_names");
+          expected.push_back("tasks." + task.id + ".target");
           rcl_interfaces::msg::ParameterValue joints, target;
           joints.type = rcl_interfaces::msg::ParameterType::PARAMETER_STRING_ARRAY;
-          for (const auto * name : {"b", "c", "d", "e"}) {joints.string_array_value.push_back(task.id + "/" + name);}
           target.type = rcl_interfaces::msg::ParameterType::PARAMETER_DOUBLE_ARRAY;
-          target.double_array_value = {1,2,3,4};
+          for (size_t joint = 0; joint < teleop->arms_[i].joint_axes.size(); ++joint) {
+            joints.string_array_value.push_back(task.id + "/joint" + std::to_string(joint + 1));
+            target.double_array_value.push_back(joint + 1);
+          }
           response->values.push_back(joints);
           response->values.push_back(target);
         }
+        EXPECT_EQ(request->names, expected);
       }));
     services.push_back(server->create_service<std_srvs::srv::Trigger>(
       "/task_priority_teleop_test/depth_hold/enable_roll_pitch",
@@ -120,7 +141,9 @@ protected:
           response->success = !fail_tilt_service;
         }));
     }
-    for (size_t i = 0; i < 2; ++i) {
+    nominal_commands.resize(teleop->task_nominal_controls_.size());
+    nominal_messages.resize(teleop->task_nominal_controls_.size());
+    for (size_t i = 0; i < teleop->task_nominal_controls_.size(); ++i) {
       const auto prefix = "/task_priority_teleop_test/tasks/" + teleop->task_nominal_controls_[i].id;
       nominal_state_pubs.push_back(server->create_publisher<task_priority_kinematic_control::msg::TaskState>(prefix + "/state", 10));
       nominal_subs.push_back(server->create_subscription<sensor_msgs::msg::JointState>(prefix + "/joint_command", 10,
@@ -145,8 +168,8 @@ protected:
     }
     ASSERT_GT(joint_state_pub->get_subscription_count(), 0U);
     ASSERT_TRUE(teleop->list_controllers_client_->wait_for_service(std::chrono::seconds(2)));
-    ASSERT_TRUE(teleop->alpha_list_controllers_client_->wait_for_service(std::chrono::seconds(2)));
-    ASSERT_TRUE(teleop->alpha_switch_controller_client_->wait_for_service(std::chrono::seconds(2)));
+    ASSERT_TRUE(teleop->arm_list_controllers_client_->wait_for_service(std::chrono::seconds(2)));
+    ASSERT_TRUE(teleop->arm_switch_controller_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->task_configure_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->task_enabled_client_->wait_for_service(std::chrono::seconds(2)));
     ASSERT_TRUE(teleop->switch_controller_client_->wait_for_service(std::chrono::seconds(2)));
@@ -231,7 +254,8 @@ protected:
       transform.header.frame_id = "world_ned";
       transform.child_frame_id = task.frame;
       transform.transform.rotation.w = 1;
-      teleop->task_tf_buffer_->setTransform(transform, "test", true);
+      // TF2 retains static transforms on clear(). A dynamic sample can model pose loss.
+      teleop->task_tf_buffer_->setTransform(transform, "test");
     }
   }
   void select(size_t i) {teleop->requestTaskPoseState(i, true); settle();}
@@ -253,7 +277,7 @@ protected:
     settle();
   }
   void auv() {teleop->setTeleopMode(CirtesubTeleop::TeleopMode::Auv); settle();}
-  void manual() {teleop->setAlphaControllerMode(CirtesubTeleop::AlphaControllerMode::Joint); settle();}
+  void manual() {teleop->setArmControllerMode(CirtesubTeleop::ArmControllerMode::Joint); settle();}
 
   void expectSelectableTasksDisabled()
   {
@@ -330,8 +354,7 @@ protected:
   }
   void setNominalAxis(size_t joint, float value)
   {
-    const int axes[] = {teleop->alpha_axis_b_axis_, teleop->alpha_axis_c_axis_,
-      teleop->alpha_axis_d_axis_, teleop->alpha_axis_e_axis_};
+    const auto & axes = teleop->arms_.at(static_cast<size_t>(selectedNominal())).joint_axes;
     teleop->last_joy_msg_->axes.at(static_cast<size_t>(axes[joint])) = value;
   }
   void repeatJoy(size_t count)
@@ -449,11 +472,11 @@ protected:
         if (msg->data.size() == 1) {right_gripper_command = msg->data[0]; ++right_gripper_messages;}
       });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while ((teleop->alpha_left_gripper_velocity_command_pub_->get_subscription_count() == 0 ||
-      teleop->alpha_right_gripper_velocity_command_pub_->get_subscription_count() == 0) &&
+    while ((teleop->arms_[0].gripper_publisher->get_subscription_count() == 0 ||
+      teleop->arms_[1].gripper_publisher->get_subscription_count() == 0) &&
       std::chrono::steady_clock::now() < deadline) {executor.spin_some();}
-    ASSERT_GT(teleop->alpha_left_gripper_velocity_command_pub_->get_subscription_count(), 0U);
-    ASSERT_GT(teleop->alpha_right_gripper_velocity_command_pub_->get_subscription_count(), 0U);
+    ASSERT_GT(teleop->arms_[0].gripper_publisher->get_subscription_count(), 0U);
+    ASSERT_GT(teleop->arms_[1].gripper_publisher->get_subscription_count(), 0U);
   }
 
   void drainGrippers()
@@ -486,7 +509,176 @@ protected:
     ASSERT_GT(left_gripper_messages, left_before);
     ASSERT_GT(right_gripper_messages, right_before);
   }
+
+  void expectAlphaDefaultsAndFallbacks()
+  {
+    EXPECT_EQ(teleop->get_parameter("arm_controller_switch_service").as_string(),
+      "/task_priority_teleop_test/alpha/controller_manager/switch_controller");
+    EXPECT_EQ(teleop->get_parameter("arm_controller_list_service").as_string(),
+      "/task_priority_teleop_test/alpha/controller_manager/list_controllers");
+    EXPECT_EQ(teleop->arms_[0].cartesian_controller, "alpha_left_cartesian_velocity_controller");
+    EXPECT_EQ(teleop->arms_[0].gripper_publisher->get_topic_name(),
+      std::string("/task_priority_teleop_test/gripper/left"));
+    EXPECT_EQ(teleop->arms_[1].joint_axes, (std::vector<int64_t>{3, 4, 0, 1}));
+    EXPECT_EQ(teleop->arms_[0].joint_scales, (std::vector<double>{1.0, 1.0, -1.0, 1.0}));
+    EXPECT_EQ(teleop->arms_[0].gripper_scale, 0.01);
+    EXPECT_EQ(teleop->arms_[1].gripper_scale, 0.01);
+  }
+
+  sensor_msgs::msg::Joy idleJoy() const
+  {
+    sensor_msgs::msg::Joy joy;
+    joy.axes.resize(8, 0.0F);
+    joy.buttons.resize(11, 0);
+    joy.axes[2] = joy.axes[5] = 1.0F;
+    return joy;
+  }
+
+  void sendJoy(const sensor_msgs::msg::Joy & joy)
+  {
+    teleop->joyCallback(std::make_shared<sensor_msgs::msg::Joy>(joy));
+    settle();
+  }
+
+  void subscribeManualCommands()
+  {
+    using Command = std_msgs::msg::Float64MultiArray;
+    const auto & arm = teleop->arms_.front();
+    joint_command_sub = server->create_subscription<Command>(
+      arm.joint_publisher->get_topic_name(), 10,
+      [this](const Command & msg) {joint_command = msg.data;});
+    left_gripper_sub = server->create_subscription<Command>(
+      arm.gripper_publisher->get_topic_name(), 10,
+      [this](const Command & msg) {left_gripper_command = msg.data.at(0);});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while ((arm.joint_publisher->get_subscription_count() == 0 ||
+      arm.gripper_publisher->get_subscription_count() == 0) &&
+      std::chrono::steady_clock::now() < deadline) {executor.spin_some();}
+    ASSERT_GT(arm.joint_publisher->get_subscription_count(), 0U);
+    ASSERT_GT(arm.gripper_publisher->get_subscription_count(), 0U);
+  }
+
+  void manualTick()
+  {
+    teleop->armForwardTimerCallback();
+    drainCallbacks();
+  }
+
+  std::vector<double> joint_command;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr joint_command_sub;
 };
+
+TEST_F(TaskPriorityTeleopTest, AlphaArmParametersPreserveDefaultsAndLegacyOverrides)
+{
+  expectAlphaDefaultsAndFallbacks();
+}
+
+class SingleBravoTeleopTest : public TaskPriorityTeleopTest
+{
+  std::string profile() const override {return "teleop_params_girona500_single_sim.yaml";}
+};
+
+TEST_F(SingleBravoTeleopTest, TaskPriorityUsesOnlyTheLeftArmAndBase)
+{
+  auto joy = idleJoy();
+  joy.buttons[5] = joy.buttons[3] = 1;  // RB + Y
+  sendJoy(joy);
+  ASSERT_TRUE(active());
+  EXPECT_EQ(configure_calls, 1);
+  EXPECT_EQ(arms.at("task_priority_controller"), "active");
+  ASSERT_EQ(arms.size(), 6U);
+  for (const auto & [name, state] : arms) {
+    if (name != "task_priority_controller") {EXPECT_EQ(state, "inactive") << name;}
+  }
+  expectSelectableTasksDisabled();
+
+  joy = idleJoy();
+  joy.buttons[5] = joy.buttons[2] = 1;  // RB + X
+  sendJoy(joy);
+  EXPECT_TRUE(active());
+  seedPoseTransforms();
+  const int initial_calls = pose_calls;
+  hat(-1, 0);
+  EXPECT_EQ(pose_calls, initial_calls);
+  manualButtons(false, true);  // B, the absent right nominal task.
+  EXPECT_EQ(pose_calls, initial_calls);
+  hat(0, -1);
+  EXPECT_EQ(selected(), "base_pose");
+  EXPECT_EQ(arms.at("bravo_gripper_velocity_controller"), "inactive");
+  hat(1, 0);
+  EXPECT_EQ(selected(), "left_pose");
+  EXPECT_EQ(arms.at("bravo_gripper_velocity_controller"), "active");
+
+  manualButtons(true);
+  ASSERT_EQ(selectedNominal(), 0);
+  EXPECT_TRUE(poses.at("left_arm_nominal"));
+  EXPECT_EQ(poses.count("right_pose"), 0U);
+  EXPECT_EQ(poses.count("right_arm_nominal"), 0U);
+  seedJoints();
+  joy = idleJoy();
+  joy.axes[0] = 1.0F;
+  joy.axes[7] = 1.0F;  // Unmodified D-pad up selects joints 3–4.
+  sendJoy(joy);
+  nominalTick(true);
+  EXPECT_EQ(nominal_commands[0].name.size(), 6U);
+  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0, 0, 0.3, 0, 0, 0}));
+  exit();
+  EXPECT_EQ(vehicle, original_vehicle);
+}
+
+TEST_F(SingleBravoTeleopTest, JointPairsAndTrajectoryUseTheBravoGripper)
+{
+  subscribeManualCommands();
+  auto joy = idleJoy();
+  joy.buttons[5] = 1;
+  joy.axes[6] = 1.0F;  // RB + D-pad left selects the single arm.
+  sendJoy(joy);
+  EXPECT_EQ(arms.at("bravo_forward_velocity_controller"), "active");
+  EXPECT_EQ(arms.at("bravo_gripper_velocity_controller"), "active");
+  joy = idleJoy();
+  joy.axes[0] = 1.0F;
+  joy.axes[1] = -1.0F;
+  joy.axes[5] = -1.0F;  // RT
+  sendJoy(joy);
+  manualTick();
+  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, 0, 0, 0, 0}));
+  EXPECT_DOUBLE_EQ(left_gripper_command, 1.0);
+  joy.axes[6] = -1.0F;  // Unmodified D-pad right selects joints 5–6.
+  sendJoy(joy);
+  manualTick();
+  EXPECT_EQ(joint_command, (std::vector<double>{0, 0, 0, 0, 0.3, -0.3}));
+
+  joy = idleJoy();
+  joy.buttons[5] = joy.buttons[0] = 1;  // RB + A selects trajectory.
+  sendJoy(joy);
+  joy.buttons[0] = 0;
+  joy.axes[6] = 1.0F;
+  sendJoy(joy);
+  EXPECT_EQ(arms.at("bravo_forward_velocity_controller"), "inactive");
+  EXPECT_EQ(arms.at("bravo_joint_trajectory_controller"), "active");
+  EXPECT_EQ(arms.at("bravo_gripper_velocity_controller"), "active");
+  joy = idleJoy();
+  joy.axes[2] = -1.0F;  // LT
+  sendJoy(joy);
+  manualTick();
+  EXPECT_DOUBLE_EQ(left_gripper_command, -1.0);
+}
+
+class DualBravoTeleopTest : public TaskPriorityTeleopTest
+{
+  std::string profile() const override {return "teleop_params_girona500_sim.yaml";}
+};
+
+TEST_F(DualBravoTeleopTest, TaskPrioritySelectsTheRightBravoGripper)
+{
+  enter();
+  ASSERT_TRUE(active());
+  seedPoseTransforms();
+  hat(-1, 0);
+  EXPECT_EQ(selected(), "right_pose");
+  EXPECT_EQ(arms.at("bravo_right_gripper_velocity_controller"), "active");
+  EXPECT_EQ(arms.at("bravo_left_gripper_velocity_controller"), "inactive");
+}
 
 TEST_F(TaskPriorityTeleopTest, ConfiguresAndActivatesChainThenRestoresVehicle)
 {

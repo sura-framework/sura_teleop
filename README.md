@@ -16,10 +16,11 @@ Bravo arms. Add `description_profile:=single_bravo` for the UJI single-arm robot
 - The single-arm profile uses the left-arm controls and keeps the base controls.
 - RB + X selects Cartesian mode. RB + D-pad left/right activates the chosen arm.
 
-In joint mode and with a TP nominal task selected, left stick X/Y drives joints
-1–2 and right stick X/Y drives joints 3–4. Hold LB to switch right stick X/Y to
-joints 5–6. Joints 3–4 receive zero velocity while LB is held, and the left stick
-continues to drive joints 1–2. LB + right stick commands roll/pitch in AUV mode
+In joint mode and with a TP nominal task selected, the Girona500 profiles use the
+ROS 1 Girona500 layout (intervention_cirtesu): left stick X/Y drives joints 1–2,
+right stick Y/X drives joints 3–4, and LB + left stick Y/X drives joints 5–6
+(joints 1–2 stop while LB is held). Signs and speeds follow `joint_scales`.
+LB + right stick commands roll/pitch in AUV mode
 and when a TP pose is selected. LB + D-pad still disables TP pose tasks.
 
 The `arms.left` and `arms.right` parameters define the controllers and topics

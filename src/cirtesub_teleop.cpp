@@ -50,6 +50,8 @@ public:
     declare_parameter<std::string>("task_priority_controller.name", "task_priority_controller");
     declare_parameter<std::string>("task_priority_controller.task_topic_prefix", "/cirtesub/alpha/controller/task_priority/tasks");
     declare_parameter<std::string>("task_priority_controller.set_task_enabled_service", "/set_task_enabled");
+    // Task priority service calls may wait while the controller replans the posture.
+    declare_parameter<double>("task_priority_controller.service_timeout", 3.0);
     declare_parameter<std::string>("task_priority_controller.world_frame", "world_ned");
     declare_parameter<std::string>("task_priority_controller.command_frame", "cirtesub/base_link");
     declare_parameter<std::string>("task_priority_controller.stabilize_task_id", "stabilize");
@@ -914,7 +916,9 @@ private:
     }
     const auto operation = ++task_operation_;
     switch_in_progress_ = true;
-    task_operation_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    task_operation_deadline_ = std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(
+        get_parameter("task_priority_controller.service_timeout").as_double()));
     try {
       const auto pending = client->async_send_request(request,
         [this, operation, done](typename rclcpp::Client<ServiceT>::SharedFuture future) {
@@ -1513,7 +1517,9 @@ private:
     if (!enable) {change_state(true); return;}
     task.target = task.initial_target;
     task_nominal_restore_index_ = static_cast<int>(index);
-    task_nominal_restore_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    task_nominal_restore_deadline_ = std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(
+        get_parameter("task_priority_controller.service_timeout").as_double()));
     task_nominal_restore_done_ = change_state;
     publishTaskNominal(task, std::vector<double>(task.joints.size(), 0.0));
   }

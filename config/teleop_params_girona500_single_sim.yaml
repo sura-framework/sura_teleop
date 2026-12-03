@@ -12,7 +12,8 @@ sura_teleop:
     task_priority_controller:
       name: task_priority_controller
       task_topic_prefix: /sura/bravo/controller/task_priority/tasks
-      set_task_enabled_service: /set_task_enabled
+      set_task_enabled_service: /sura/bravo/controller/task_priority/set_task_enabled
+      service_timeout: 10.0
       world_frame: world_ned
       command_frame: girona500/base_link
       task_ids: [left_pose, base_pose]

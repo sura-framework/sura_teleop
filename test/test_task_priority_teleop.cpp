@@ -45,6 +45,7 @@ protected:
   static void TearDownTestSuite() {rclcpp::shutdown();}
 
   virtual std::string profile() const {return "";}
+  virtual bool disableCartesian() const {return false;}
 
   void SetUp() override
   {
@@ -53,9 +54,14 @@ protected:
     const auto config = profile();
     const std::string arm_namespace = config.empty() ? "alpha" : "bravo";
     const auto arm_manager = "/task_priority_teleop_test/" + arm_namespace + "/controller_manager";
+    const std::string enable_service = config.empty() ? "/task_priority_teleop_test/set_task_enabled" :
+      "/sura/bravo/controller/task_priority/set_task_enabled";
     if (!config.empty()) {
       const auto path = std::filesystem::path(__FILE__).parent_path().parent_path() / "config" / config;
-      options.arguments({"--ros-args", "-r", "__node:=sura_teleop", "--params-file", path.string()});
+      const std::string configured_manager = "/sura/bravo/controller/controller_manager";
+      options.arguments({"--ros-args", "-r", "__node:=sura_teleop", "--params-file", path.string(),
+        "-r", configured_manager + "/switch_controller:=" + arm_manager + "/switch_controller",
+        "-r", configured_manager + "/list_controllers:=" + arm_manager + "/list_controllers"});
     }
     options.parameter_overrides({
       rclcpp::Parameter("joy_topic", "/task_priority_teleop_test/joy"),
@@ -63,7 +69,6 @@ protected:
       rclcpp::Parameter("controller_list_service", "/task_priority_teleop_test/vehicle/controller_manager/list_controllers"),
       rclcpp::Parameter("alpha_controller_switch_service", "/task_priority_teleop_test/alpha/controller_manager/switch_controller"),
       rclcpp::Parameter("alpha_controller_list_service", "/task_priority_teleop_test/alpha/controller_manager/list_controllers"),
-      rclcpp::Parameter("task_priority_controller.set_task_enabled_service", "/task_priority_teleop_test/set_task_enabled"),
       rclcpp::Parameter("task_priority_controller.task_topic_prefix", "/task_priority_teleop_test/tasks"),
       rclcpp::Parameter("task_priority_controller.joint_states_topic", "/task_priority_teleop_test/joint_states"),
       rclcpp::Parameter("depth_hold_controller.enable_roll_pitch_service", "/task_priority_teleop_test/depth_hold/enable_roll_pitch"),
@@ -74,9 +79,11 @@ protected:
       rclcpp::Parameter("depth_hold_controller.feedforward_topic", "/task_priority_teleop_test/depth_hold"),
       rclcpp::Parameter("alpha_left_gripper_velocity_controller.command_topic", "/task_priority_teleop_test/gripper/left"),
       rclcpp::Parameter("alpha_right_gripper_velocity_controller.command_topic", "/task_priority_teleop_test/gripper/right")});
-    if (!config.empty()) {
-      options.append_parameter_override("arm_controller_switch_service", arm_manager + "/switch_controller");
-      options.append_parameter_override("arm_controller_list_service", arm_manager + "/list_controllers");
+    if (config.empty()) {
+      options.append_parameter_override("task_priority_controller.set_task_enabled_service", enable_service);
+    }
+    if (disableCartesian()) {
+      options.append_parameter_override("arms.left.cartesian_velocity_controller.name", std::string{});
     }
     teleop = std::make_shared<CirtesubTeleop>(options);
     teleop->timer_->cancel();
@@ -101,7 +108,7 @@ protected:
         response->ok = true;
         if (exit_during_configure) {teleop->requestTaskPriorityExit();}
       }));
-    services.push_back(server->create_service<Enable>("/task_priority_teleop_test/set_task_enabled",
+    services.push_back(server->create_service<Enable>(enable_service,
       [this](Enable::Request::SharedPtr request, Enable::Response::SharedPtr response) {
         ++pose_calls;
         response->success = !fail_pose;
@@ -523,6 +530,29 @@ protected:
     EXPECT_EQ(teleop->arms_[0].joint_scales, (std::vector<double>{1.0, 1.0, -1.0, 1.0}));
     EXPECT_EQ(teleop->arms_[0].gripper_scale, 0.01);
     EXPECT_EQ(teleop->arms_[1].gripper_scale, 0.01);
+
+    rclcpp::NodeOptions options;
+    options.arguments({"--ros-args", "-r", "__node:=legacy_arm_parameters"});
+    options.append_parameter_override("axes.alpha_axis_b", 4);
+    options.append_parameter_override("scales.alpha_left_axis_b_velocity", -0.75);
+    options.append_parameter_override("scales.alpha_left_axis_a_velocity", 0.03);
+    options.append_parameter_override("scales.alpha_right_axis_a_velocity", 0.04);
+    options.append_parameter_override("arms.right.gripper_scale", 0.05);
+    options.append_parameter_override("alpha_forward_command_rate", 15.0);
+    options.append_parameter_override(
+      "alpha_left_joint_trajectory_controller.name", std::string("legacy_trajectory"));
+    CirtesubTeleop legacy(options);
+    EXPECT_EQ(legacy.arms_[0].joint_axes.front(), 4);
+    EXPECT_DOUBLE_EQ(legacy.arms_[0].joint_scales.front(), -0.75);
+    EXPECT_DOUBLE_EQ(legacy.arms_[0].gripper_scale, 0.03);
+    EXPECT_DOUBLE_EQ(legacy.arms_[1].gripper_scale, 0.05);
+    EXPECT_DOUBLE_EQ(legacy.arm_forward_command_rate_, 15.0);
+    EXPECT_EQ(legacy.arms_[0].trajectory_controller, "legacy_trajectory");
+  }
+
+  void expectNoLeftCartesianPublisher()
+  {
+    EXPECT_FALSE(teleop->arms_.front().cartesian_publisher);
   }
 
   sensor_msgs::msg::Joy idleJoy() const
@@ -620,11 +650,11 @@ TEST_F(SingleBravoTeleopTest, TaskPriorityUsesOnlyTheLeftArmAndBase)
   sendJoy(joy);
   nominalTick(true);
   EXPECT_EQ(nominal_commands[0].name.size(), 6U);
-  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0.3, -0.3, -0.3, 0.3, 0, 0}));
-  joy.buttons[4] = 1;  // LB moves the right stick to joints 5–6.
+  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0.2, 0.2, -0.2, 0.2, 0, 0}));
+  joy.buttons[4] = 1;  // LB moves the left stick to joints 5–6.
   sendJoy(joy);
   nominalTick(true);
-  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0.3, -0.3, 0, 0, -0.3, 0.3}));
+  EXPECT_EQ(nominal_commands[0].velocity, (std::vector<double>{0, 0, -0.2, 0.2, -0.2, 0.5}));
   EXPECT_EQ(pose_calls, calls_before_motion);
   EXPECT_TRUE(poses.at("left_pose"));
   joy = idleJoy();
@@ -653,24 +683,24 @@ TEST_F(SingleBravoTeleopTest, JointSticksAndTrajectoryUseTheBravoGripper)
   joy.axes[5] = -1.0F;  // RT
   sendJoy(joy);
   manualTick();
-  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, 0, 0, 0, 0}));
+  EXPECT_EQ(joint_command, (std::vector<double>{0.2, 0.2, 0, 0, 0, 0}));
   EXPECT_DOUBLE_EQ(left_gripper_command, 1.0);
   joy.axes[3] = -1.0F;
   joy.axes[4] = 1.0F;
   joy.axes[6] = -1.0F;  // Unmodified D-pad right has no effect on the mapping.
   sendJoy(joy);
   manualTick();
-  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, -0.3, 0.3, 0, 0}));
+  EXPECT_EQ(joint_command, (std::vector<double>{0.2, 0.2, -0.2, 0.2, 0, 0}));
   joy.axes.resize(6);  // Motion does not require the hat axes.
   joy.buttons[4] = 1;
   sendJoy(joy);
   manualTick();
-  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, 0, 0, -0.3, 0.3}));
+  EXPECT_EQ(joint_command, (std::vector<double>{0, 0, -0.2, 0.2, -0.2, 0.5}));
   EXPECT_DOUBLE_EQ(left_gripper_command, 1.0);
   joy.buttons[4] = 0;
   sendJoy(joy);
   manualTick();
-  EXPECT_EQ(joint_command, (std::vector<double>{0.3, -0.3, -0.3, 0.3, 0, 0}));
+  EXPECT_EQ(joint_command, (std::vector<double>{0.2, 0.2, -0.2, 0.2, 0, 0}));
 
   joy = idleJoy();
   joy.buttons[5] = joy.buttons[0] = 1;  // RB + A selects trajectory.
@@ -695,8 +725,14 @@ class DualBravoTeleopTest : public TaskPriorityTeleopTest
 
 TEST_F(DualBravoTeleopTest, TaskPrioritySelectsTheRightBravoGripperAndNominalJointMapping)
 {
+  arms.at("bravo_left_gripper_velocity_controller") = "active";
+  arms.at("bravo_right_joint_trajectory_controller") = "active";
+  arms.at("bravo_right_gripper_position_controller") = "active";
   enter();
   ASSERT_TRUE(active());
+  for (const auto & [name, state] : arms) {
+    EXPECT_EQ(state, name == "task_priority_controller" ? "active" : "inactive") << name;
+  }
   seedPoseTransforms();
   hat(-1, 0);
   EXPECT_EQ(selected(), "right_pose");
@@ -708,13 +744,34 @@ TEST_F(DualBravoTeleopTest, TaskPrioritySelectsTheRightBravoGripperAndNominalJoi
   ASSERT_EQ(selectedNominal(), 1);
   seedJoints();
   joy = idleJoy();
+  joy.axes[0] = 1.0F;
+  joy.axes[1] = -1.0F;
   joy.axes[3] = 1.0F;
   joy.axes[4] = -1.0F;
   joy.buttons[4] = 1;
   sendJoy(joy);
   nominalTick(true);
-  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0, 0, 0, 0, 0.3, -0.3}));
+  EXPECT_EQ(nominal_commands[1].velocity, (std::vector<double>{0, 0, 0.2, -0.2, -0.2, 0.5}));
   EXPECT_TRUE(poses.at("right_pose"));
+}
+
+class SingleBravoWithoutCartesianTest : public SingleBravoTeleopTest
+{
+  bool disableCartesian() const override {return true;}
+};
+
+TEST_F(SingleBravoWithoutCartesianTest, CartesianShortcutKeepsTaskPriorityActive)
+{
+  expectNoLeftCartesianPublisher();
+  EXPECT_EQ(arms.count("bravo_cartesian_velocity_controller"), 0U);
+  enter();
+  ASSERT_TRUE(active());
+  const int switches = alpha_switch_calls;
+  auto joy = idleJoy();
+  joy.buttons[5] = joy.buttons[2] = 1;  // RB + X
+  sendJoy(joy);
+  EXPECT_TRUE(active());
+  EXPECT_EQ(alpha_switch_calls, switches);
 }
 
 TEST_F(TaskPriorityTeleopTest, ConfiguresAndActivatesChainThenRestoresVehicle)

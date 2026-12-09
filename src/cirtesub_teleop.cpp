@@ -267,8 +267,8 @@ public:
     arm_list_controllers_client_ =
       create_client<controller_manager_msgs::srv::ListControllers>(arm_controller_list_service_);
     task_priority_controller_name_ = get_parameter("task_priority_controller.name").as_string();
-    const auto manager_path = arm_controller_switch_service_.substr(
-      0, arm_controller_switch_service_.rfind('/'));
+    const std::string arm_switch_service = arm_switch_controller_client_->get_service_name();
+    const auto manager_path = arm_switch_service.substr(0, arm_switch_service.rfind('/'));
     const auto manager_prefix = manager_path.substr(0, manager_path.rfind('/'));
     task_active_sub_ = create_subscription<std_msgs::msg::Bool>(
       manager_prefix + "/" + task_priority_controller_name_ + "/active",
@@ -1803,10 +1803,10 @@ private:
       requestTaskPriorityExit();
       return;
     }
-    // A vehicle without Alpha has no second manager.
+    // A vehicle without arms has no second manager.
     if (!arm_list_controllers_client_->wait_for_service(std::chrono::milliseconds(200))) {
       if (task_owns_vehicle_) {
-        RCLCPP_ERROR(get_logger(), "Cannot take manual control while the Alpha manager is unavailable");
+        RCLCPP_ERROR(get_logger(), "Cannot take manual control while the arm manager is unavailable");
         return;
       }
       requestVehicleControllerStates(response_callback, busy_message);

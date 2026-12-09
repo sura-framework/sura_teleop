@@ -14,7 +14,8 @@ Bravo arms. Add `description_profile:=single_bravo` for the UJI single-arm robot
   disable the corresponding arm or base pose. X and B toggle the left and right
   nominal tasks. LT/RT drive the selected arm's gripper.
 - The single-arm profile uses the left-arm controls and keeps the base controls.
-- RB + X selects Cartesian mode. RB + D-pad left/right activates the chosen arm.
+- With a Cartesian controller configured, RB + X selects Cartesian mode and
+  RB + D-pad left/right activates it for the chosen arm.
 
 In joint mode and with a TP nominal task selected, the Girona500 profiles use the
 ROS 1 Girona500 layout (intervention_cirtesu): left stick X/Y drives joints 1–2,
@@ -33,7 +34,8 @@ one `none` or `lb` per joint. Holding LB gives `lb` bindings priority over
 all joints use one group by default. `joints_per_group` splits that order into
 up to three D-pad groups.
 `gripper_scale` multiplies RT minus LT. Set the Cartesian controller's `name` to
-an empty string when the arm has no Cartesian velocity controller. Parameters
+an empty string when the arm has no Cartesian velocity controller. When both
+arms lack a Cartesian controller, RB + X leaves the current mode active. Parameters
 without generic overrides use the corresponding CIRTESUB Alpha defaults and
 legacy overrides.
 

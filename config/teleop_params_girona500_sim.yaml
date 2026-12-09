@@ -91,7 +91,7 @@ sura_teleop:
 
     arms:
       left:
-        # Left X/Y, right X/Y, then LB + right X/Y.
+        # Left X/Y, right Y/X, then LB + left Y/X.
         joint_axes: [0, 1, 4, 3, 1, 0]
         joint_modifiers: [none, none, none, none, lb, lb]
         joint_scales: [0.2, -0.2, -0.2, -0.2, 0.2, 0.5]
@@ -115,7 +115,7 @@ sura_teleop:
           frame_id: girona500/bravo_left/base_link
 
       right:
-        # Left X/Y, right X/Y, then LB + right X/Y.
+        # Left X/Y, right Y/X, then LB + left Y/X.
         joint_axes: [0, 1, 4, 3, 1, 0]
         joint_modifiers: [none, none, none, none, lb, lb]
         joint_scales: [0.2, -0.2, -0.2, -0.2, 0.2, 0.5]

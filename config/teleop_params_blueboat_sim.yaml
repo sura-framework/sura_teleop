@@ -2,7 +2,7 @@ sura_teleop:
   ros__parameters:
     rate: 20.0
     joy_topic: /joy
-    controller_switch_service: /blueboat/controller/controller_manager/switch_controller
+    controller_switch_service: /blueboat/controller/arbitrator/switch_controller
     controller_list_service: /blueboat/controller/controller_manager/list_controllers
 
     body_force_controller:

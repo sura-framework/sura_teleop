@@ -1,7 +1,7 @@
 sura_teleop:
   ros__parameters:
     rate: 20.0
-    joy_topic: /joy
+    joy_topic: joy
     controller_switch_service: /bluerov/controller/arbitrator/switch_controller
     controller_list_service: /bluerov/controller/controller_manager/list_controllers
     controller_interlock_service: /bluerov/controller/arbitrator/controller_interlock
@@ -66,6 +66,17 @@ sura_teleop:
       y: 3
       left_stick: 9
       right_stick: 10
+      logitech: 8
+
+    # Each press of the centre button (buttons.logitech) raises the lights 20 %.
+    # After 100 % they are turned off.
+    lights:
+      enabled: true
+      controller_name: lights_controller
+      command_topic: /bluerov/controller/lights_controller/commands
+      levels: 5
+      off_pwm_us: 1100.0
+      max_pwm_us: 1900.0
 
     axes:
       hat_horizontal: 6

@@ -41,7 +41,7 @@ The launch file starts:
 
 | Node | Package | Purpose |
 | --- | --- | --- |
-| `joy_node` | `joy` | Publishes joystick state on `/joy`. |
+| `joy_node` | `joy` | Publishes joystick state on `/<robot_namespace>/joy`. |
 | `sura_teleop` | `sura_teleop` | Converts joystick input into controller switches and commands. |
 
 ## Profiles
@@ -79,9 +79,15 @@ written. The launch only adapts the YAML node key so the parameters apply to
 
 | Input | Type | Purpose |
 | --- | --- | --- |
-| `/joy` | `sensor_msgs/msg/Joy` | Joystick buttons and axes. |
+| `/<robot_namespace>/joy` | `sensor_msgs/msg/Joy` | Joystick buttons and axes. |
 | `/<robot_namespace>/controller/controller_manager/list_controllers` | `controller_manager_msgs/srv/ListControllers` | Reads current controller state before switching. |
 | `/<robot_namespace>/controller/controller_manager/switch_controller` | `controller_manager_msgs/srv/SwitchController` | Activates/deactivates controllers. |
+
+### Lights Output
+
+| Output | Type | Purpose |
+| --- | --- | --- |
+| `/<robot_namespace>/controller/lights_controller/commands` | `std_msgs/msg/Float64MultiArray` | PWM of the lights, in microseconds. Only when `lights.enabled` is true. |
 
 ### AUV Outputs
 
@@ -118,6 +124,28 @@ The default mappings are designed for an Xbox-like gamepad.
 | --- | --- |
 | Left stick button | Select arm teleop mode. |
 | Right stick button | Select AUV teleop mode. |
+
+### Lights
+
+| Control | Action |
+| --- | --- |
+| Logitech button (centre) | Raise the lights 20 %. After 100 %, turn them off. |
+
+Works in AUV mode, in arm mode and with the autonomous mode enabled. Holding the button counts
+as one press. The first press also activates `lights_controller`, which is loaded inactive.
+
+| Press | Brightness | PWM |
+| --- | --- | --- |
+| start | 0 % | 1100 us |
+| 1 | 20 % | 1260 us |
+| 2 | 40 % | 1420 us |
+| 3 | 60 % | 1580 us |
+| 4 | 80 % | 1740 us |
+| 5 | 100 % | 1900 us |
+| 6 | 0 % | 1100 us |
+
+It is disabled by default (`lights.enabled`) and enabled in the BlueROV profiles. The button is
+`buttons.logitech`: check its index with `ros2 topic echo /<robot_namespace>/joy`.
 
 ### AUV Controller Selection
 
@@ -195,7 +223,7 @@ Keep controller names and topics consistent with the robot's ROS 2 Control YAML.
 Check joystick input:
 
 ```bash
-ros2 topic echo /joy --once
+ros2 topic echo /<robot_namespace>/joy --once
 ```
 
 Check active controllers:

@@ -173,6 +173,7 @@ def launch_setup(context, *args, **kwargs):
         package="joy",
         executable="joy_node",
         name="joy_node",
+        namespace=robot_namespace,
         output="screen",
         parameters=[{
             "device_id": 0,

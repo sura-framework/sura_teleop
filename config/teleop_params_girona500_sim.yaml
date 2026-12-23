@@ -2,7 +2,7 @@
 sura_teleop:
   ros__parameters:
     rate: 20.0
-    joy_topic: /joy
+    joy_topic: joy
     controller_switch_service: /sura/controller/arbitrator/switch_controller
     controller_list_service: /sura/controller/controller_manager/list_controllers
     controller_interlock_service: /sura/controller/arbitrator/controller_interlock

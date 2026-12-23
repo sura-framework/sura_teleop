@@ -32,7 +32,7 @@ public:
   : Node("sura_teleop")
   {
     declare_parameter<double>("rate", 20.0);
-    declare_parameter<std::string>("joy_topic", "/joy");
+    declare_parameter<std::string>("joy_topic", "joy");
     declare_parameter<std::string>("robot_family", "");
     declare_parameter<std::string>("requester", "teleop");
     declare_parameter<int>("priority", 80);
@@ -120,6 +120,14 @@ public:
     declare_parameter<int>("buttons.y", 3);
     declare_parameter<int>("buttons.left_stick", 9);
     declare_parameter<int>("buttons.right_stick", 10);
+    declare_parameter<int>("buttons.logitech", 8);
+    declare_parameter<bool>("lights.enabled", false);
+    declare_parameter<std::string>("lights.controller_name", "lights_controller");
+    declare_parameter<std::string>(
+      "lights.command_topic", "controller/lights_controller/commands");
+    declare_parameter<int>("lights.levels", 5);
+    declare_parameter<double>("lights.off_pwm_us", 1100.0);
+    declare_parameter<double>("lights.max_pwm_us", 1900.0);
     declare_parameter<int>("axes.hat_horizontal", 6);
     declare_parameter<int>("axes.hat_vertical", 7);
     declare_parameter<int>("axes.surge", 1);
@@ -325,6 +333,13 @@ public:
     y_button_ = get_parameter("buttons.y").as_int();
     left_stick_button_ = get_parameter("buttons.left_stick").as_int();
     right_stick_button_ = get_parameter("buttons.right_stick").as_int();
+    logitech_button_ = get_parameter("buttons.logitech").as_int();
+    lights_enabled_ = get_parameter("lights.enabled").as_bool();
+    lights_controller_name_ = get_parameter("lights.controller_name").as_string();
+    lights_levels_ =
+      static_cast<int>(std::max<int64_t>(1, get_parameter("lights.levels").as_int()));
+    lights_off_pwm_us_ = get_parameter("lights.off_pwm_us").as_double();
+    lights_max_pwm_us_ = get_parameter("lights.max_pwm_us").as_double();
     hat_horizontal_axis_ = get_parameter("axes.hat_horizontal").as_int();
     hat_vertical_axis_ = get_parameter("axes.hat_vertical").as_int();
     surge_axis_ = get_parameter("axes.surge").as_int();
@@ -492,6 +507,11 @@ public:
     position_hold_reposition_feedforward_pub_ = create_publisher<TwistMsg>(
       position_hold_reposition_feedforward_topic_,
       rclcpp::SystemDefaultsQoS());
+    if (lights_enabled_) {
+      lights_command_pub_ = create_publisher<Float64MultiArrayMsg>(
+        get_parameter("lights.command_topic").as_string(),
+        rclcpp::SystemDefaultsQoS());
+    }
     timer_ = create_wall_timer(
       std::chrono::duration<double>(1.0 / rate_),
       std::bind(&SuraTeleopNode::timerCallback, this));
@@ -683,6 +703,9 @@ private:
   void joyCallback(const JoyMsg::SharedPtr msg)
   {
     last_joy_msg_ = msg;
+    // Before anything else, so that the lights work in every mode.
+    processLightsButton(*msg);
+
     const bool left_stick_pressed =
       isValidButtonIndex(msg->buttons, left_stick_button_) &&
       msg->buttons[static_cast<size_t>(left_stick_button_)] != 0;
@@ -800,6 +823,76 @@ private:
     last_body_force_combo_state_ = body_force_combo_pressed;
     last_left_stick_button_state_ = left_stick_pressed;
     last_right_stick_button_state_ = right_stick_pressed;
+  }
+
+  // Each press raises the lights one level. After the last one they are turned off.
+  void processLightsButton(const JoyMsg & msg)
+  {
+    if (!lights_enabled_ || !isValidButtonIndex(msg.buttons, logitech_button_)) {
+      return;
+    }
+
+    const bool pressed = msg.buttons[static_cast<size_t>(logitech_button_)] != 0;
+    const bool new_press = pressed && !last_logitech_button_state_;
+    last_logitech_button_state_ = pressed;
+    if (!new_press) {
+      return;
+    }
+
+    lights_level_ = (lights_level_ + 1) % (lights_levels_ + 1);
+    activateLightsController();
+  }
+
+  // The lights controller is loaded inactive. Asking for it in every press, and not only in the
+  // first one, also covers a restart of the controllers; if it is already active nothing changes.
+  void activateLightsController()
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (lights_request_in_progress_ && now - lights_request_time_ < std::chrono::seconds(3)) {
+      return;  // The answer that is pending will publish the new level.
+    }
+
+    if (!switch_controller_client_->service_is_ready()) {
+      lights_level_ = 0;
+      RCLCPP_WARN(
+        get_logger(),
+        "Lights not changed: controller switch service '%s' is not available.",
+        controller_switch_service_.c_str());
+      return;
+    }
+
+    auto request = std::make_shared<SwitchControllerSrv::Request>();
+    request->activate_controllers = {lights_controller_name_};
+    request->strictness = SwitchControllerSrv::Request::BEST_EFFORT;
+    request->activate_asap = true;
+    request->timeout.sec = 2;
+
+    lights_request_in_progress_ = true;
+    lights_request_time_ = now;
+    (void)switch_controller_client_->async_send_request(
+      request,
+      [this](rclcpp::Client<SwitchControllerSrv>::SharedFuture future_response)
+      {
+        lights_request_in_progress_ = false;
+        if (!future_response.get()->ok) {
+          lights_level_ = 0;
+          RCLCPP_WARN(
+            get_logger(), "Lights not changed: '%s' could not be activated.",
+            lights_controller_name_.c_str());
+          return;
+        }
+        publishLightsLevel();
+      });
+  }
+
+  void publishLightsLevel()
+  {
+    const double ratio = static_cast<double>(lights_level_) / lights_levels_;
+    Float64MultiArrayMsg command;
+    command.data = {
+      lights_off_pwm_us_ + ratio * (lights_max_pwm_us_ - lights_off_pwm_us_)};
+    lights_command_pub_->publish(command);
+    RCLCPP_INFO(get_logger(), "Lights at %.0f %% (%.0f us).", ratio * 100.0, command.data[0]);
   }
 
   void timerCallback()
@@ -2084,6 +2177,11 @@ private:
   int y_button_{3};
   int left_stick_button_{9};
   int right_stick_button_{10};
+  int logitech_button_{8};
+  int lights_levels_{5};
+  int lights_level_{0};
+  double lights_off_pwm_us_{1100.0};
+  double lights_max_pwm_us_{1900.0};
   int hat_horizontal_axis_{6};
   int hat_vertical_axis_{7};
   int surge_axis_{4};
@@ -2113,6 +2211,10 @@ private:
   bool last_left_stick_button_state_{false};
   bool last_right_stick_button_state_{false};
   bool switch_in_progress_{false};
+  bool lights_enabled_{false};
+  bool last_logitech_button_state_{false};
+  bool lights_request_in_progress_{false};
+  std::chrono::steady_clock::time_point lights_request_time_{};
   bool controller_interlock_enabled_{false};
   bool controller_interlock_query_in_progress_{false};
   bool autonomous_mode_enabled_{true};
@@ -2156,6 +2258,7 @@ private:
   std::string alpha_right_joint_trajectory_controller_name_;
   std::string alpha_left_cartesian_velocity_controller_name_;
   std::string alpha_right_cartesian_velocity_controller_name_;
+  std::string lights_controller_name_;
   std::string active_command_controller_;
   std::string body_force_command_topic_;
   std::string body_velocity_setpoint_topic_;
@@ -2236,6 +2339,7 @@ private:
   rclcpp::Publisher<Float64MultiArrayMsg>::SharedPtr alpha_right_gripper_velocity_command_pub_;
   rclcpp::Publisher<TwistStampedMsg>::SharedPtr alpha_left_cartesian_velocity_command_pub_;
   rclcpp::Publisher<TwistStampedMsg>::SharedPtr alpha_right_cartesian_velocity_command_pub_;
+  rclcpp::Publisher<Float64MultiArrayMsg>::SharedPtr lights_command_pub_;
   rclcpp::Client<ListControllersSrv>::SharedPtr list_controllers_client_;
   rclcpp::Client<SwitchControllerSrv>::SharedPtr switch_controller_client_;
   rclcpp::Client<sura_msgs::srv::ClearControllerIntents>::SharedPtr clear_controller_intents_client_;

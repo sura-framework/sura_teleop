@@ -13,9 +13,14 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(sura_msgs REQUIRED)
 
 add_executable(sura_teleop_node
   src/sura_teleop_node.cpp
+)
+
+add_executable(cirtesub_teleop
+  src/cirtesub_teleop.cpp
 )
 
 ament_target_dependencies(sura_teleop_node
@@ -26,10 +31,22 @@ ament_target_dependencies(sura_teleop_node
   sensor_msgs
   std_msgs
   std_srvs
+  sura_msgs
+)
+
+ament_target_dependencies(cirtesub_teleop
+  ament_index_cpp
+  controller_manager_msgs
+  geometry_msgs
+  rclcpp
+  sensor_msgs
+  std_msgs
+  std_srvs
+  sura_msgs
 )
 
 install(
-  TARGETS sura_teleop_node
+  TARGETS sura_teleop_node cirtesub_teleop
   DESTINATION lib/${PROJECT_NAME}
 )
 

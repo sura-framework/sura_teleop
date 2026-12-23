@@ -94,14 +94,7 @@ def robot_family_for_namespace(robot_namespace, environment, description_package
     return robot_family
 
 
-def config_for_robot(package_share, robot_namespace, environment, teleop_executable):
-    if teleop_executable == "cirtesub_teleop":
-        generic_config = os.path.join(
-            package_share, "config", f"teleop_params_{robot_namespace}.yaml"
-        )
-        if os.path.isfile(generic_config):
-            return generic_config
-
+def config_for_robot(package_share, robot_namespace, environment):
     config_name = f"teleop_params_{robot_namespace}_{environment}.yaml"
     config_path = os.path.join(package_share, "config", config_name)
     if not os.path.isfile(config_path):
@@ -152,13 +145,6 @@ def launch_setup(context, *args, **kwargs):
     if not robot_namespace:
         raise RuntimeError("Launch argument 'robot_namespace' cannot be empty.")
 
-    teleop_executable = LaunchConfiguration("teleop_executable").perform(context).strip()
-    if teleop_executable not in ("cirtesub_teleop", "sura_teleop_node"):
-        raise RuntimeError(
-            "Launch argument 'teleop_executable' must be 'cirtesub_teleop' "
-            "or 'sura_teleop_node'."
-        )
-
     profile_environment, description_package, xacro_file = robot_profile_for_namespace(
         robot_namespace
     )
@@ -179,7 +165,7 @@ def launch_setup(context, *args, **kwargs):
 
     package_share = get_package_share_directory("sura_teleop")
     params_file = namespaced_config(
-        config_for_robot(package_share, robot_namespace, environment, teleop_executable),
+        config_for_robot(package_share, robot_namespace, environment),
         robot_namespace,
     )
 
@@ -197,7 +183,7 @@ def launch_setup(context, *args, **kwargs):
 
     teleop_node = Node(
         package="sura_teleop",
-        executable=teleop_executable,
+        executable="sura_teleop_node",
         name="sura_teleop",
         namespace=robot_namespace,
         output="screen",
@@ -214,6 +200,5 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("robot_namespace", default_value=""),
         DeclareLaunchArgument("environment", default_value=""),
-        DeclareLaunchArgument("teleop_executable", default_value="cirtesub_teleop"),
         OpaqueFunction(function=launch_setup),
     ])

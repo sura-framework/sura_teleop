@@ -19,10 +19,6 @@ add_executable(sura_teleop_node
   src/sura_teleop_node.cpp
 )
 
-add_executable(cirtesub_teleop
-  src/cirtesub_teleop.cpp
-)
-
 ament_target_dependencies(sura_teleop_node
   ament_index_cpp
   controller_manager_msgs
@@ -34,19 +30,8 @@ ament_target_dependencies(sura_teleop_node
   sura_msgs
 )
 
-ament_target_dependencies(cirtesub_teleop
-  ament_index_cpp
-  controller_manager_msgs
-  geometry_msgs
-  rclcpp
-  sensor_msgs
-  std_msgs
-  std_srvs
-  sura_msgs
-)
-
 install(
-  TARGETS sura_teleop_node cirtesub_teleop
+  TARGETS sura_teleop_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
